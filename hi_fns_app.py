@@ -1,4 +1,4 @@
-"""HI-Jass desktop GUI -- v1 layout (sidebar inputs + tabbed results + run modes).
+"""HI-FNS desktop GUI -- v1 layout (sidebar inputs + tabbed results + run modes).
 
 Same 0-D physics as before (hotjass_core / hotjass.solve); the interface is
 reorganised per docs/HI-Jass-GUI.pdf section 8: a collapsible input rail on the
@@ -171,7 +171,7 @@ MACHINE_REFERENCES = {
              _scholar("Karpushov 2023 Fusion Engineering Design 187 113384 TCV second neutral beam"))],
 }
 
-REPO_URL = "https://github.com/EDlougach/HI-Jass"
+REPO_URL = "https://github.com/EDlougach/HI-FNS"
 _FEEDBACK_USER = "eugenia.dlougach"
 _FEEDBACK_HOST = "real-nbi.com"
 _LOGO_PATH = Path(__file__).resolve().parent / "assets" / "NBR_logo_color.png"
@@ -440,7 +440,7 @@ class HIJassApp(ctk.CTk):
 
     def __init__(self):
         super().__init__()
-        self.title("HI-Jass")
+        self.title("HI-FNS")
         self.geometry("1360x880")
         self.minsize(1100, 720)
 
@@ -1112,7 +1112,7 @@ class HIJassApp(ctk.CTk):
             if reason != self._last_infeasible_key:
                 self._last_infeasible_key = reason
                 messagebox.showwarning(
-                    "HI-Jass — infeasible operating point",
+                    "HI-FNS — infeasible operating point",
                     "No self-consistent operating point at the central density:\n\n"
                     + reason + "\n\n(Full text is also on the Assumptions tab.)",
                     parent=self)
@@ -1646,7 +1646,7 @@ class HIJassApp(ctk.CTk):
                      anchor="w").pack(side="left", padx=(0, 8))
         ctk.CTkButton(bar, text="Send feedback", width=110,
                       command=self._open_feedback_mail).pack(side="left", padx=4)
-        ctk.CTkButton(bar, text="HI-Jass on GitHub", width=140,
+        ctk.CTkButton(bar, text="HI-FNS on GitHub", width=140,
                       command=lambda: webbrowser.open(REPO_URL)).pack(side="left", padx=4)
         # human-readable, scraper-unfriendly (no literal user@host anywhere)
         ctk.CTkLabel(bar, text=f"{_FEEDBACK_USER}  [at]  {_FEEDBACK_HOST}",
@@ -1654,7 +1654,7 @@ class HIJassApp(ctk.CTk):
 
     def _open_feedback_mail(self):
         addr = _FEEDBACK_USER + "@" + _FEEDBACK_HOST
-        webbrowser.open("mailto:" + addr + "?subject=" + "HI-Jass%20feedback")
+        webbrowser.open("mailto:" + addr + "?subject=" + "HI-FNS%20feedback")
 
     def _make_logo(self, parent, px: int = 44):
         try:
@@ -2402,7 +2402,7 @@ class HIJassApp(ctk.CTk):
         self._ensure_tab_built("Summary")
         extension = ".pdf" if kind == "pdf" else ".png"
         path = filedialog.asksaveasfilename(
-            title="Save HI-Jass summary sheet", defaultextension=extension,
+            title="Save HI-FNS summary sheet", defaultextension=extension,
             filetypes=[("PDF file", "*.pdf")] if kind == "pdf"
             else [("PNG image", "*.png"), ("JPEG image", "*.jpg")],
         )
@@ -2414,7 +2414,7 @@ class HIJassApp(ctk.CTk):
             self.status.configure(text="Nothing to export yet", text_color="#c0504d")
             return
         path = filedialog.asksaveasfilename(
-            title="Save HI-Jass run record", defaultextension=".json",
+            title="Save HI-FNS run record", defaultextension=".json",
             filetypes=[("JSON file", "*.json")],
         )
         if not path:
@@ -2449,12 +2449,12 @@ class HIJassApp(ctk.CTk):
     def _import_json(self):
         """Load a "Run record (JSON)" previously written by _export_json():
         restores every plasma/beam input field and model toggle, then
-        re-solves. Tolerant of a record from an older/newer HI-Jass version
+        re-solves.         Tolerant of a record from an older/newer HI-FNS version
         (a field this version doesn't have is ignored; a field this version
         expects but the record lacks keeps its current value).
         """
         path = filedialog.askopenfilename(
-            title="Load HI-Jass run record", filetypes=[("JSON file", "*.json"), ("All files", "*.*")],
+            title="Load HI-FNS run record", filetypes=[("JSON file", "*.json"), ("All files", "*.*")],
         )
         if not path:
             return
@@ -2467,7 +2467,7 @@ class HIJassApp(ctk.CTk):
         plasma_dict = record.get("plasma")
         beam_dicts = record.get("beams")
         if not isinstance(plasma_dict, dict) or not isinstance(beam_dicts, list) or len(beam_dicts) < 2:
-            self.status.configure(text="Not a HI-Jass run record (missing plasma/beams)", text_color="#c0504d")
+            self.status.configure(text="Not a HI-FNS run record (missing plasma/beams)", text_color="#c0504d")
             return
 
         def set_entry(key, value):
@@ -2574,6 +2574,6 @@ if __name__ == "__main__":
     except Exception as exc:  # noqa: BLE001
         message = str(exc).lower()
         if "display" in message or "tk" in message or "no $display" in message:
-            print("HI-Jass requires a desktop session with a valid DISPLAY.")
+            print("HI-FNS requires a desktop session with a valid DISPLAY.")
         else:
             raise

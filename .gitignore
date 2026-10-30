@@ -12,6 +12,13 @@ venv/
 docs/
 Plots/
 
+# Keep the HI-FNS user manual with the application.
+!docs/
+docs/*
+!docs/HI-FNS_User_Manual.md
+!docs/HI-FNS_User_Manual.tex
+!docs/HI-FNS_User_Manual.pdf
+
 # LaTeX build artifacts
 _markdown_*/
 *.aux
