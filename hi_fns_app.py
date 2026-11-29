@@ -506,7 +506,10 @@ class HIJassApp(ctk.CTk):
         self._highlight_active_preset()
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.after(150, self._run)
+        if self._saved:
+            self.after(150, self._run)
+        else:
+            self.after(150, self._apply_preset, "DANTE")
 
     # ------------------------------------------------------------------ rail
     def _build_rail(self):
@@ -1102,7 +1105,8 @@ class HIJassApp(ctk.CTk):
         n = len(self._dirty_keys())
         if n:
             self.status.configure(text=f"{n} edited input(s) — press Run", text_color="#d98b00")
-        elif self.status.cget("text").endswith("press Run"):
+        elif (self.status.cget("text").endswith("press Run")
+              or self.status.cget("text").startswith("Invalid: ")):
             self.status.configure(text="Ready", text_color="gray")
 
     def _highlight_active_preset(self):
@@ -1118,9 +1122,9 @@ class HIJassApp(ctk.CTk):
                              [dataclasses.replace(beam) for beam in self.model.beams])
         errors = self._apply_inputs(model)
         if errors:
-            self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
             self._refresh_dirty()
-            return
+            self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
+            return False
         self._snapshot_inputs()
         self._running = True
         self.status.configure(text="Running…", text_color="gray")
@@ -1128,6 +1132,7 @@ class HIJassApp(ctk.CTk):
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker, args=(model, self.active_device), daemon=True).start()
         self.after(80, self._poll_result)
+        return True
 
     def _worker(self, model, device):
         try:
@@ -1205,10 +1210,17 @@ class HIJassApp(ctk.CTk):
 
     # --------------------------------------------------------------- renders
     @staticmethod
-    def _fmt(value, spec="{:.3g}"):
-        if value is None or (isinstance(value, float) and not np.isfinite(value)):
-            return "—"
-        return spec.format(value)
+    def _available(*values):
+        return all(value is not None and np.isfinite(value) for value in values)
+
+    @staticmethod
+    def _fmt(value, spec="{:.3g}", scale=1.0):
+        return spec.format(value * scale) if HIJassApp._available(value) else "N/A"
+
+    @staticmethod
+    def _unavailable_plot(ax, label):
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, f"{label}: N/A", transform=ax.transAxes, ha="center", va="center")
 
     @staticmethod
     def _component_power_stages(op, beam, index):
@@ -1219,6 +1231,8 @@ class HIJassApp(ctk.CTk):
         if any(index >= len(values) for values in fractions):
             return None
         capture, orbit_loss, cx_loss = (values[index] for values in fractions)
+        if not HIJassApp._available(capture, orbit_loss, cx_loss):
+            return None
         captured = beam.power_MW * capture
         post_orbit = captured * (1.0 - orbit_loss)
         return beam.power_MW, captured, post_orbit, post_orbit * (1.0 - cx_loss)
@@ -1241,15 +1255,14 @@ class HIJassApp(ctk.CTk):
     def _render_dashboard(self, result: Result):
         op = result.op
         mw = 1.0e-6
-        P_NB = op.P_NB_total_w * mw
-        losses = {
-            "shine-through": op.P_shine_w * mw,
-            "first-orbit": op.P_orbit_loss_w * mw,
-            "charge-exchange": op.P_cx_loss_w * mw,
-        }
-        dominant_name = max(losses, key=losses.get)
-        dominant_mw = losses[dominant_name]
-        pct = 100.0 * dominant_mw / P_NB if P_NB > 0 else 0.0
+        total_injected = op.P_NB_total_w
+        losses = {"shine-through": op.P_shine_w, "first-orbit": op.P_orbit_loss_w,
+                  "charge-exchange": op.P_cx_loss_w}
+        dominant = "N/A"
+        if self._available(total_injected, *losses.values()) and total_injected > 0.0:
+            name = max(losses, key=losses.get)
+            lost = losses[name]
+            dominant = f"{name}: {lost * mw:.2f} MW ({100.0 * lost / total_injected:.0f}% of P_NB)"
 
         plasma = self.model.plasma
         a = plasma.minor_radius
@@ -1314,12 +1327,14 @@ class HIJassApp(ctk.CTk):
             q_star_label = f"{q_star:.2f}  (large-aspect cylindrical form)"
 
         prof_on = getattr(self.model.plasma, "profile_averaging", False)
-        te0 = op.Te0_keV if op.Te0_keV is not None else op.Te_keV
-        ti0 = op.Ti0_keV if op.Ti0_keV is not None else op.Ti_keV
+        te0 = op.Te0_keV if prof_on else op.Te_keV
+        ti0 = op.Ti0_keV if prof_on else op.Ti_keV
 
         rotation_mode = getattr(plasma, "rotation_model", "off")
         if rotation_mode == "off":
             v_phi_label = "off"
+        elif not op.feasible or not self._available(te0, ti0, op.v_phi_m_s):
+            v_phi_label = "N/A"
         else:
             m_i_eff = (plasma.hydrogen_fraction * physics.M_H
                        + plasma.deuterium_fraction * physics.M_D
@@ -1329,6 +1344,7 @@ class HIJassApp(ctk.CTk):
             extra = f",  T_NBI={op.torque_total_Nm:.3f} N*m" if rotation_mode == "momentum_balance" else ""
             v_phi_label = f"{op.v_phi_m_s / 1e3:+.2f} km/s  (M={mach:+.2f}, c_s~{cs / 1e3:.1f} km/s){extra}"
 
+        heating = (op.P_useful_w, op.P_alpha_w, op.P_aux_e_w, op.P_aux_i_w)
         values = {
             "tauE": f"{self._fmt(op.tau_E_s)} / {self._fmt(op.tau_Ei_s)}"
                     + ("  (input)" if self.confinement_var.get() == "Fixed tauE (input)"
@@ -1339,33 +1355,39 @@ class HIJassApp(ctk.CTk):
                    else "(profile-corrected 0-D off)"),
             "ne0": self._fmt(op.ne0_m3, "{:.3e}") + ("  (on-axis)" if prof_on else ""),
             "nb0": self._fmt(op.nb0_m3, "{:.3e}"),
-            "P_NB": self._fmt(P_NB), "P_shine": self._fmt(op.P_shine_w * mw),
-            "P_capt": self._fmt(op.P_capt_w * mw), "P_orbit": self._fmt(op.P_orbit_loss_w * mw),
-            "P_cx": self._fmt(op.P_cx_loss_w * mw), "P_useful": self._fmt(op.P_useful_w * mw),
+            "P_NB": self._fmt(total_injected, scale=mw), "P_shine": self._fmt(op.P_shine_w, scale=mw),
+            "P_capt": self._fmt(op.P_capt_w, scale=mw), "P_orbit": self._fmt(op.P_orbit_loss_w, scale=mw),
+            "P_cx": self._fmt(op.P_cx_loss_w, scale=mw), "P_useful": self._fmt(op.P_useful_w, scale=mw),
             "cx1": cx.get("cx1", "-"), "cx2": cx.get("cx2", "-"),
-            "P_e": self._fmt(op.P_e_w * mw), "P_i": self._fmt(op.P_i_w * mw),
-            "P_ei": self._fmt(op.P_ei_w * mw) if self.model.plasma.enable_equipartition else "off",
-            "P_alpha": self._fmt(op.P_alpha_w * mw) if self.model.plasma.alpha_heating else "off",
+            "P_e": self._fmt(op.P_e_w, scale=mw), "P_i": self._fmt(op.P_i_w, scale=mw),
+            "P_ei": self._fmt(op.P_ei_w, scale=mw) if self.model.plasma.enable_equipartition else "off",
+            "P_alpha": self._fmt(op.P_alpha_w, scale=mw) if self.model.plasma.alpha_heating else "off",
             "p_ecrh": (f"{plasma.p_ecrh_MW * plasma.ecrh_f_e:.2f} / "
                        f"{plasma.p_ecrh_MW * (1.0 - plasma.ecrh_f_e):.2f}   (of {plasma.p_ecrh_MW:.2f})"
                        if plasma.p_ecrh_MW > 0 else "off"),
             "p_icrh": (f"{plasma.p_icrh_MW * plasma.icrh_f_e:.2f} / "
                        f"{plasma.p_icrh_MW * plasma.icrh_f_i:.2f}   (of {plasma.p_icrh_MW:.2f})"
                        if plasma.p_icrh_MW > 0 else "off"),
-            "P_heat": self._fmt((op.P_useful_w + op.P_alpha_w + op.P_aux_e_w + op.P_aux_i_w) * mw),
-            "Pf_tot": self._fmt(op.pf_total_w * mw),
-            "Pf_dt": f"{op.pf_thermal_w * mw:.3g} / {op.pf_beam_w * mw:.3g} / {op.pf_bb_dt_w * mw:.3g}   (= {op.pf_dt_w * mw:.3g})",
-            "Pf_dd": f"{op.pf_dd_thermal_w * mw:.3g} / {op.pf_dd_beam_w * mw:.3g} / {op.pf_bb_dd_w * mw:.3g}   (= {op.pf_dd_w * mw:.3g})",
+            "P_heat": self._fmt(sum(heating) if self._available(*heating) else None, scale=mw),
+            "Pf_tot": self._fmt(op.pf_total_w, scale=mw),
+            "Pf_dt": f"{self._fmt(op.pf_thermal_w, scale=mw)} / {self._fmt(op.pf_beam_w, scale=mw)} / {self._fmt(op.pf_bb_dt_w, scale=mw)}   (= {self._fmt(op.pf_dt_w, scale=mw)})",
+            "Pf_dd": f"{self._fmt(op.pf_dd_thermal_w, scale=mw)} / {self._fmt(op.pf_dd_beam_w, scale=mw)} / {self._fmt(op.pf_bb_dd_w, scale=mw)}   (= {self._fmt(op.pf_dd_w, scale=mw)})",
             "Y_n": self._fmt(op.neutron_rate_s, "{:.3e}"),
-            "Q": self._fmt(op.pf_total_w / op.P_NB_total_w if op.P_NB_total_w else None, "{:.3g}"),
+            "Q": self._fmt(op.pf_total_w / total_injected
+                           if self._available(op.pf_total_w, total_injected) and total_injected > 0.0 else None),
             "E_fast": self._fmt(op.avg_fast_energy_keV),
-            "beta_t": self._fmt(op.beta_t * 100.0),
+            "beta_t": self._fmt(op.beta_t, scale=100.0),
             "q_star": q_star_label,
             "v_phi": v_phi_label,
             "orb1": orb["orb1"], "orb2": orb["orb2"],
             "f_gw": f"{f_gw:.3f}   (<n_e>={n_line:.2e}, n_GW={n_gw:.2e} m^-3)",
-            "dominant": f"{dominant_name}: {dominant_mw:.2f} MW ({pct:.0f}% of P_NB)",
+            "dominant": dominant,
         }
+        if not op.feasible:
+            # The failed solve may carry trial values and default zeros.
+            for key in ("Te", "Ti", "T0", "nb0", "P_e", "P_i", "P_ei", "P_alpha",
+                        "P_heat", "Pf_tot", "Pf_dt", "Pf_dd", "Y_n", "Q", "E_fast", "beta_t", "v_phi"):
+                values[key] = "N/A"
         for key, text in values.items():
             self.dash_values[key].configure(text=text, text_color=("gray10", "gray90"))
         if f_gw > 1.0:
@@ -1380,13 +1402,18 @@ class HIJassApp(ctk.CTk):
         op = result.op
         mw = 1.0e-6
         v = {
-            "P_inj": op.P_NB_total_w * mw, "shine": op.P_shine_w * mw,
-            "orbit": op.P_orbit_loss_w * mw, "cx": op.P_cx_loss_w * mw,
-            "P_use": op.P_useful_w * mw, "P_e": op.P_e_w * mw, "P_i": op.P_i_w * mw,
+            "P_inj": op.P_NB_total_w, "shine": op.P_shine_w,
+            "orbit": op.P_orbit_loss_w, "cx": op.P_cx_loss_w,
+            "P_use": op.P_useful_w, "P_e": op.P_e_w, "P_i": op.P_i_w,
         }
         view = self.pf_view_var.get()
         fig = self.pf_fig
         fig.clear()
+        if not op.feasible or not self._available(*v.values()):
+            self._unavailable_plot(fig.add_subplot(111), "Stationary power balance")
+            self.pf_canvas.draw_idle()
+            return
+        v = {key: power * mw for key, power in v.items()}
         drawers = {"waterfall": self._pf_waterfall, "sankey": self._pf_sankey, "pie": self._pf_pie}
         if view == "all":
             gs = fig.add_gridspec(2, 2)
@@ -1480,20 +1507,25 @@ class HIJassApp(ctk.CTk):
         fig = self.fusion_fig
         fig.clear()
         wedges = [
-            (op.pf_thermal_w * mw, "D-T thermal", "#4f9d5d"),
-            (op.pf_beam_w * mw, "D-T beam-target", "#3fa7a7"),
-            (op.pf_bb_dt_w * mw, "D-T beam-beam", "#8064a2"),
-            (op.pf_dd_thermal_w * mw, "D-D thermal", "#e0913a"),
-            (op.pf_dd_beam_w * mw, "D-D beam-target", "#c0504d"),
-            (op.pf_bb_dd_w * mw, "D-D beam-beam", "#4bacc6"),
+            (op.pf_thermal_w, "D-T thermal", "#4f9d5d"),
+            (op.pf_beam_w, "D-T beam-target", "#3fa7a7"),
+            (op.pf_bb_dt_w, "D-T beam-beam", "#8064a2"),
+            (op.pf_dd_thermal_w, "D-D thermal", "#e0913a"),
+            (op.pf_dd_beam_w, "D-D beam-target", "#c0504d"),
+            (op.pf_bb_dd_w, "D-D beam-beam", "#4bacc6"),
         ]
-        pf_tot_mw = op.pf_total_w * mw
+        pf_total = op.pf_total_w
+        ax = fig.add_subplot(111)
+        if not op.feasible or not self._available(pf_total, *(w for w, _, _ in wedges)):
+            self._unavailable_plot(ax, "Fusion results")
+            self.fusion_canvas.draw_idle()
+            return
+        pf_tot_mw = pf_total * mw
         # A relative (not absolute) threshold: a slice under 0.5% of the total
         # would just clutter the pie with an unreadable sliver and an
         # overlapping label -- still fully available in the Dashboard's
         # D-T/D-D breakdown rows, just not worth a wedge here.
-        keep = [(w, n, c) for w, n, c in wedges if w > 0.005 * max(pf_tot_mw, 1.0e-9)]
-        ax = fig.add_subplot(111)
+        keep = [(w * mw, n, c) for w, n, c in wedges if w * mw > 0.005 * max(pf_tot_mw, 1.0e-9)]
         if keep:
             ws, ns, cs = zip(*keep)
             ax.pie(ws, labels=[f"{n}\n{w:.3g} MW" for n, w in zip(ns, ws)],
@@ -1502,10 +1534,10 @@ class HIJassApp(ctk.CTk):
         else:
             ax.text(0.5, 0.5, "no fusion power\nat this operating point",
                     ha="center", va="center", fontsize=10, transform=ax.transAxes)
-        q_val = op.pf_total_w / op.P_NB_total_w if op.P_NB_total_w else float("nan")
+        q_val = pf_total / op.P_NB_total_w if self._available(op.P_NB_total_w) and op.P_NB_total_w > 0.0 else None
         ax.set_title(
-            f"$P_{{fus}}$ = {pf_tot_mw:.3g} MW   (Q={q_val:.3g},  "
-            f"$Y_n$={op.neutron_rate_s:.3g} s$^{{-1}}$)", fontsize=10)
+            f"$P_{{fus}}$ = {pf_tot_mw:.3g} MW   (Q={self._fmt(q_val)},  "
+            f"$Y_n$={self._fmt(op.neutron_rate_s)} s$^{{-1}}$)", fontsize=10)
         fig.tight_layout()
         self.fusion_canvas.draw_idle()
 
@@ -1597,7 +1629,7 @@ class HIJassApp(ctk.CTk):
         fig = self.dep_fig
         fig.clear()
         R0, a = plasma.major_radius, plasma.minor_radius
-        Te = op.Te_keV or 1.0
+        Te = op.Te_keV if self._available(op.Te_keV) else 10.0
         colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
         chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
         components = model.beam_components()
@@ -1702,7 +1734,7 @@ class HIJassApp(ctk.CTk):
             line_bins[line].append((beam, bins))
         for i, rows in enumerate(line_bins):
             if not rows or any(bins is None for _, bins in rows):
-                notes.append(f"NBI-{i + 1}: spatial profile unavailable")
+                notes.append(f"NBI-{i + 1}: spatial profile unavailable (N/A)")
                 unavailable = True
                 continue
             power_mw = np.sum([bins for _, bins in rows], axis=0)
@@ -1734,9 +1766,10 @@ class HIJassApp(ctk.CTk):
 
         # (4) slowing-down distribution --------------------------------
         ax = fig.add_subplot(224)
-        te = op.Te_keV or 1e-3
+        te = op.Te_keV
         vol = result.volume_m3
-        for index, (i, beam) in enumerate(components):
+        spectra_available = op.feasible and self._available(te) and te > 0.0
+        for index, (i, beam) in enumerate(components if spectra_available else ()):
             stages = self._component_power_stages(op, beam, index)
             if stages is None or stages[-1] <= 0.0:
                 continue
@@ -1756,7 +1789,9 @@ class HIJassApp(ctk.CTk):
         ax.set_ylim(bottom=0.0)
         ax.set_title("Component slowing-down spectra (0-D estimate)", fontsize=10)
         ax.grid(alpha=0.2)
-        if ax.lines:
+        if not spectra_available:
+            self._unavailable_plot(ax, "Slowing-down spectra")
+        elif ax.lines:
             ax.legend(fontsize=7)
 
         fig.tight_layout()
@@ -1916,21 +1951,26 @@ class HIJassApp(ctk.CTk):
         rho = model.rho_grid()
         density = model.density_profile(rho)
         prof_on = getattr(plasma, "profile_averaging", False)
-        te_c = (op.Te0_keV if prof_on and op.Te0_keV is not None else op.Te_keV) or 0.0
-        ti_c = (op.Ti0_keV if prof_on and op.Ti0_keV is not None else op.Ti_keV) or 0.0
+        te_c = op.Te0_keV if prof_on else op.Te_keV
+        ti_c = op.Ti0_keV if prof_on else op.Ti_keV
+        fig = self.prof_fig
+        fig.clear()
+        if not op.feasible or not self._available(te_c, ti_c):
+            self._unavailable_plot(fig.add_subplot(111), "Operating-point profiles")
+            self.prof_canvas.draw_idle()
+            return
         te_profile = model.temperature_profile(rho, te_c)
         ti_profile = model.temperature_profile(rho, ti_c, ion=True)
 
-        fig = self.prof_fig
-        fig.clear()
         ax_n = fig.add_subplot(241)
         ax_n.plot(rho, density / 1e20, label=r"$n_e$")
-        if not prof_on:
+        if not prof_on and self._available(op.nb0_m3):
             ax_n.plot(rho, np.full_like(rho, op.nb0_m3 / 1e20), label=r"$n_b$ (flat)")
-        elif len(op.rho_profile) > 1 and len(op.rho_profile) == len(op.nb_profile_m3):
+        elif (prof_on and len(op.rho_profile) > 1 and len(op.rho_profile) == len(op.nb_profile_m3)
+              and np.all(np.isfinite(op.nb_profile_m3))):
             ax_n.plot(op.rho_profile, np.asarray(op.nb_profile_m3) / 1e20, label=r"$n_b$")
         else:
-            ax_n.text(0.03, 0.97, "Fast-ion density profile unavailable",
+            ax_n.text(0.03, 0.97, "Fast-ion density profile: N/A",
                       transform=ax_n.transAxes, va="top", fontsize=8)
         ax_n.set(title=r"$n_e(\rho)$, $p_n=%.2f$" % plasma.density_peaking,
                  xlabel=r"$\rho$", ylabel=r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]")
@@ -2152,7 +2192,8 @@ class HIJassApp(ctk.CTk):
         alpha_on = plasma.alpha_heating
         eq_sensitive = selected in self.EQUIP_SENSITIVE
         al_sensitive = selected in self.ALPHA_SENSITIVE
-        suptitle = r"valid $n_e=[%.2e, %.2e]$ m$^{-3}$" % (vmin, vmax)
+        valid_range = f"{self._fmt(vmin, '{:.2e}')} .. {self._fmt(vmax, '{:.2e}')}" if self._available(vmin, vmax) else "N/A"
+        suptitle = rf"Valid $n_e$ range: {valid_range} m$^{{-3}}$"
         tags = []
         if eq_sensitive:
             tags.append("equipartition ON (Te, Ti coupled)" if equip_on else "equipartition off")
@@ -2174,7 +2215,7 @@ class HIJassApp(ctk.CTk):
                               f"{'  <- affects this group' if al_sensitive else ''}\n\n")
         self.scan_text.insert("end", "Requested n_e: %.3e .. %.3e m^-3\n"
                               % (self.model.plasma.n_e_min, self.model.plasma.n_e_max))
-        self.scan_text.insert("end", "Valid range: %.3e .. %.3e m^-3\n\n" % (vmin, vmax))
+        self.scan_text.insert("end", f"Valid range: {valid_range} m^-3\n\n")
         for key in keys:
             vals = self.scan[key][np.isfinite(self.scan[key])]
             if vals.size:
@@ -2376,16 +2417,18 @@ class HIJassApp(ctk.CTk):
                          f"(density peaking {plasma.density_peaking:.2g}).")
             lines.append(f"  Te0 = <Te> x {pkte:.2f} (p_Te={plasma.temp_peaking:.2g}),  "
                          f"Ti0 = <Ti> x {pkti:.2f} (p_Ti={p_ti:.2g}).")
-            lines.append(f"  Te0 = {op.Te0_keV:.2f} keV, Ti0 = {op.Ti0_keV:.2f} keV,  "
-                         f"neutrons = {op.neutron_rate_s:.2e} n/s.  Fusion / pressure use the")
-            lines.append(f"  on-axis values with the separate (1-rho^2) Te and Ti profile shapes.")
+            te0, ti0, neutrons = (op.Te0_keV, op.Ti0_keV, op.neutron_rate_s) if op.feasible else (None, None, None)
+            lines.append(f"  Te0 = {self._fmt(te0, '{:.2f}')} keV, Ti0 = {self._fmt(ti0, '{:.2f}')} keV, "
+                         f"neutrons = {self._fmt(neutrons, '{:.2e}')} n/s.")
+            lines.append("  Fusion / pressure use the on-axis values and separate Te and Ti profile shapes.")
         else:
             lines.append("Profile-corrected 0-D: off  -- n_e0 and T treated as uniform "
                          "(reported T is a flat-plasma effective value).")
-        if op.pf_dd_w > 0.0:
-            lines.append(f"D-D fusion: {op.pf_dd_w * 1e-6:.3g} MW  "
-                         f"(thermal {op.pf_dd_thermal_w * 1e-6:.3g} + beam-target {op.pf_dd_beam_w * 1e-6:.3g}); "
-                         f"D-T {op.pf_dt_w * 1e-6:.3g} MW.")
+        if op.feasible and self._available(op.pf_dd_w) and op.pf_dd_w > 0.0:
+            lines.append(f"D-D fusion: {self._fmt(op.pf_dd_w, scale=1e-6)} MW  "
+                         f"(thermal {self._fmt(op.pf_dd_thermal_w, scale=1e-6)} + "
+                         f"beam-target {self._fmt(op.pf_dd_beam_w, scale=1e-6)}); "
+                         f"D-T {self._fmt(op.pf_dt_w, scale=1e-6)} MW.")
         if plasma.alpha_heating:
             lines.append(f"Alpha self-heating: ON  (f_alpha={plasma.f_alpha:.3g}; "
                          f"P_a = f_alpha*(3.5/17.6)*P_fus, fixed-point, e/i split by slowing-down)")
@@ -2451,12 +2494,12 @@ class HIJassApp(ctk.CTk):
         lines.append("-" * 40)
         lines.append(f"feasible: {op.feasible}")
         if not op.feasible:
-            lines.append(f"reason: {op.infeasible_reason}")
+            lines.append(f"reason: {op.infeasible_reason or 'N/A'}")
         else:
-            lines.append(f"n_thermal / n_sum = {op.n_thermal_fraction:.3f}")
-            if op.n_thermal_fraction < 0.15:
+            lines.append(f"n_thermal / n_sum = {self._fmt(op.n_thermal_fraction, '{:.3f}')}")
+            if self._available(op.n_thermal_fraction) and op.n_thermal_fraction < 0.15:
                 lines.append("  ! near the feasibility edge: Ti is very sensitive here.")
-            if op.Ti_keV and op.Ti_keV > 100.0:
+            if self._available(op.Ti_keV) and op.Ti_keV > 100.0:
                 lines.append(f"  ! Ti = {op.Ti_keV:.0f} keV is implausibly high.")
         return "\n".join(lines)
 
@@ -2471,7 +2514,7 @@ class HIJassApp(ctk.CTk):
             v = sc[scan_key][np.isfinite(sc[scan_key])]
             if v.size:
                 return f"[{v.min():.3g} .. {v.max():.3g}] s ({mode})"
-        return f"— ({mode})"
+        return f"N/A ({mode})"
 
     def _summary_parameters(self) -> str:
         p = self.model.plasma
@@ -2716,8 +2759,8 @@ class HIJassApp(ctk.CTk):
 
         self.active_device = record.get("device", "custom")
         self._highlight_active_preset()
-        self._run()
-        self.status.configure(text=f"Loaded {Path(path).name}", text_color="gray")
+        if self._run():
+            self.status.configure(text=f"Loaded {Path(path).name}", text_color="gray")
 
     @staticmethod
     def _git_sha() -> str:
