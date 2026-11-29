@@ -71,6 +71,9 @@ SHINE_LABEL_TO_MODEL = {
     "Riviere": "riviere", "Janev": "janev_suzuki", "Suzuki": "suzuki", "Manual": "manual",
 }
 SHINE_MODEL_TO_LABEL = {v: k for k, v in SHINE_LABEL_TO_MODEL.items()}
+BEAM_SHARE_FIELDS = (("E power [%]", "frac_full"), ("E/2 power [%]", "frac_half"),
+                     ("E/3 power [%]", "frac_third"))
+DEFAULT_BEAM_ENERGY_FRACTIONS = (1.0, 0.0, 0.0)
 
 # Accessibility: an "Aa" button cycles through these UI-scale presets,
 # rescaling both CustomTkinter widgets (labels/entries/buttons -- the
@@ -188,6 +191,8 @@ class Result:
     scan: dict = None
     summary: dict = None
     volume_m3: float = 0.0
+    model: HotJassModel | None = None
+    device: str = ""
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -311,8 +316,7 @@ class HIJassApp(ctk.CTk):
     # ITER each split one species across two real co-current injector
     # boxes; DANTE deliberately uses two different species; TCV's two real
     # beams are deliberately counter-injected relative to each other, sec.
-    # E2). Keep the T-15MD beams disabled because the desktop fusion
-    # diagnostics assume D or T beams, while HOT-JASS uses H for T-15MD.
+    # E2). T-15MD uses two hydrogen beams with three energy components each.
     # "tangency_m" maps each zero-based beam index to its HOT-JASS (R, Z)
     # in metres, with DANTE using the PONTE coordinates.
     # JET/TCV/DANTE are cross-checked against the sourced shots in
@@ -331,7 +335,8 @@ class HIJassApp(ctk.CTk):
         "ST40": {"beams": [("D", 1.0, 55.0, True), ("D", 0.8, 24.0, True)],
                  "ecrh_MW": 0.0, "icrh_MW": 0.0,
                  "tangency_m": {0: (0.5, 0.0), 1: (0.5, 0.0)}},
-        "T-15MD": {"beams": [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)],
+        "T-15MD": {"beams": [("H", 4.0, 80.0, True), ("H", 4.0, 80.0, True)],
+                   "energy_fractions": {0: (0.6, 0.2, 0.2), 1: (0.6, 0.2, 0.2)},
                    "ecrh_MW": 5.0, "icrh_MW": 3.0,
                    "tangency_m": {0: (1.2, 0.1), 1: (1.2, -0.1)}},
         # NBI-1: original 2015 beam (Karpushov et al. 2017), co-current.
@@ -575,6 +580,8 @@ class HIJassApp(ctk.CTk):
                 ("Species (H/D/T)", "species", beam.species),
                 ("P_NB [MW]", "power_MW", beam.power_MW),
                 ("E_b [keV]", "beam_energy_keV", beam.beam_energy_keV),
+                *((label, field, 100.0 * fraction)
+                  for (label, field), fraction in zip(BEAM_SHARE_FIELDS, beam.energy_fractions)),
                 ("Tangent R_t [m]", "tangent_R_m",
                  beam.tangent_R_m if beam.tangent_R_m is not None else self.model.plasma.major_radius),
                 ("Tangent Z_t [m]", "tangent_Z_m", beam.tangent_Z_m),
@@ -949,9 +956,9 @@ class HIJassApp(ctk.CTk):
         self._apply_ui_scale()
 
     # ------------------------------------------------------------- run/solve
-    def _apply_inputs(self) -> list[str]:
+    def _apply_inputs(self, model) -> list[str]:
         errors: list[str] = []
-        plasma = self.model.plasma
+        plasma = model.plasma
         fuel_fields = ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction")
         fuel_fractions = {}
         for label, field, _ in self.PLASMA_FIELDS:
@@ -1043,7 +1050,7 @@ class HIJassApp(ctk.CTk):
                 for field, fraction in fuel_fractions.items():
                     setattr(plasma, field, fraction / total)
 
-        for beam_index, beam in enumerate(self.model.beams):
+        for beam_index, beam in enumerate(model.beams):
             prefix = f"beam{beam_index}"
             species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
             if species not in ("H", "D", "T"):
@@ -1056,6 +1063,16 @@ class HIJassApp(ctk.CTk):
                     setattr(beam, field, float(self.entries[f"{prefix}.{field}"].get()))
                 except ValueError:
                     errors.append(f"NBI-{beam_index + 1} {field}")
+            try:
+                shares = tuple(float(self.entries[f"{prefix}.{field}"].get()) for _, field in BEAM_SHARE_FIELDS)
+            except ValueError:
+                shares = ()
+            if not shares or not all(0.0 <= share <= 100.0 for share in shares):
+                errors.append(f"NBI-{beam_index + 1} energy shares must be finite percentages between 0 and 100")
+            elif not 99.99 <= sum(shares) <= 100.01:
+                errors.append(f"NBI-{beam_index + 1} energy shares must sum to 100% within 0.01")
+            else:
+                beam.energy_fractions = tuple(share / 100.0 for share in shares)
             beam.shine_through_model = SHINE_LABEL_TO_MODEL[
                 getattr(self, f"shine_var_{beam_index}").get()]
             beam.co_current = getattr(self, f"beam_dir_var_{beam_index}").get() == "co"
@@ -1095,30 +1112,31 @@ class HIJassApp(ctk.CTk):
                           hover_color="#276b2a" if active else self._preset_hover_default)
 
     def _run(self):
-        errors = self._apply_inputs()
+        if self._running:
+            return
+        model = HotJassModel(dataclasses.replace(self.model.plasma),
+                             [dataclasses.replace(beam) for beam in self.model.beams])
+        errors = self._apply_inputs(model)
         if errors:
             self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
             self._refresh_dirty()
-            return
-        if self._running:
             return
         self._snapshot_inputs()
         self._running = True
         self.status.configure(text="Running…", text_color="gray")
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
-        threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._worker, args=(model, self.active_device), daemon=True).start()
         self.after(80, self._poll_result)
 
-    def _worker(self):
+    def _worker(self, model, device):
         try:
-            model = self.model
             scan = model.density_scan()
             op = model.operating_point()
             summary = model.summary()
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
-                volume_m3=model.plasma_volume(),
+                volume_m3=model.plasma_volume(), model=model, device=device,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1141,6 +1159,8 @@ class HIJassApp(ctk.CTk):
             self.assump_box.delete("1.0", "end")
             self.assump_box.insert("end", result.error)
             return
+        # Keep inputs and solver rows paired until the next result is ready.
+        self.model = result.model
         self.last_result = result
         self.scan = result.scan
         op = result.op
@@ -1190,6 +1210,34 @@ class HIJassApp(ctk.CTk):
             return "—"
         return spec.format(value)
 
+    @staticmethod
+    def _component_power_stages(op, beam, index):
+        """Injected, captured, post-orbit and post-CX power in MW for one solver row."""
+        if beam.power_MW == 0.0:
+            return 0.0, 0.0, 0.0, 0.0
+        fractions = (op.f_capture, op.f_orbit_loss, op.f_cx_loss)
+        if any(index >= len(values) for values in fractions):
+            return None
+        capture, orbit_loss, cx_loss = (values[index] for values in fractions)
+        captured = beam.power_MW * capture
+        post_orbit = captured * (1.0 - orbit_loss)
+        return beam.power_MW, captured, post_orbit, post_orbit * (1.0 - cx_loss)
+
+    def _beamline_loss_fractions(self, op, components):
+        """Power-weighted shine-through, orbit and CX fractions by physical beamline."""
+        stages = [[] for _ in self.model.beams]
+        for index, (line, beam) in enumerate(components):
+            stages[line].append(self._component_power_stages(op, beam, index))
+        losses = []
+        for rows in stages:
+            if not rows or any(row is None for row in rows):
+                losses.append((None, None, None))
+                continue
+            powers = np.sum(rows, axis=0)
+            losses.append(tuple((upstream - downstream) / upstream if upstream > 0.0 else None
+                                for upstream, downstream in zip(powers[:-1], powers[1:])))
+        return losses
+
     def _render_dashboard(self, result: Result):
         op = result.op
         mw = 1.0e-6
@@ -1210,10 +1258,16 @@ class HIJassApp(ctk.CTk):
         cx_mode = getattr(plasma, "cx_model", "manual_fraction")
         orb = {}
         cx = {}
-        for i, beam in enumerate(self.model.beams):
+        components = self.model.beam_components()
+        for i, (_, f_orb, f_p) in enumerate(self._beamline_loss_fractions(op, components)):
+            rows = [(index, beam) for index, (line, beam) in enumerate(components) if line == i]
+            orb[f"orb{i + 1}"] = f"f_orbit={self._fmt(f_orb)}"
+            cx[f"cx{i + 1}"] = f"f_cx,P={self._fmt(f_p)}"
+            if len(rows) != 1 or f_orb is None:
+                continue
+            index, beam = rows[0]
             sp = beam.species.upper()
             rho_li = physics.larmor_radius_m(beam.beam_energy_keV, plasma.toroidal_field, sp)
-            f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
             if orbit_model == "st_pphi":
                 orb[f"orb{i + 1}"] = f"P_phi orbit boundary: f_orbit={f_orb:.3f}"
             elif st_orbit:
@@ -1231,14 +1285,15 @@ class HIJassApp(ctk.CTk):
                 orb[f"orb{i + 1}"] = (
                     f"rho_Li={rho_li * 100:.1f} cm ({rho_li / a:.2f} a),  "
                     f"dr={dr * 100:.1f} cm ({dr / a:.2f} a),  f_orbit={f_orb:.3f}")
-            f_p = op.f_cx_loss[i] if i < len(op.f_cx_loss) else 0.0
+            if f_p is None:
+                continue
             if cx_mode == "manual_fraction":
                 cx[f"cx{i + 1}"] = f"{f_p:.3f}  (flat fraction -- manual mode, no gamma_cx)"
             else:
-                f_n = op.cx_f_particle[i] if i < len(op.cx_f_particle) else 0.0
-                gam = op.cx_gamma[i] if i < len(op.cx_gamma) else 0.0
-                esc = op.cx_escape_probability[i] if i < len(op.cx_escape_probability) else 1.0
-                n0 = op.cx_n0_m3[i] if i < len(op.cx_n0_m3) else 0.0
+                f_n = op.cx_f_particle[index] if index < len(op.cx_f_particle) else 0.0
+                gam = op.cx_gamma[index] if index < len(op.cx_gamma) else 0.0
+                esc = op.cx_escape_probability[index] if index < len(op.cx_escape_probability) else 1.0
+                n0 = op.cx_n0_m3[index] if index < len(op.cx_n0_m3) else 0.0
                 warn = ""
                 if gam > 1.0:
                     warn += "  ** gamma_cx>1: single-pass treatment breaking down"
@@ -1506,16 +1561,12 @@ class HIJassApp(ctk.CTk):
             plasma.elongation, plasma.triangularity, plasma.orbit_model,
             beam.co_current, plasma.enable_orbit_loss)
 
-    @staticmethod
-    def _deposition_power_bins(op, beam, index, volume_m3, edges):
-        """Integrate solver births into MW per display bin."""
-        if beam.power_MW == 0:
-            return np.zeros(len(edges) - 1)
-        fractions = (op.f_capture, op.f_orbit_loss, op.f_cx_loss)
-        if any(index >= len(values) for values in fractions):
+    def _deposition_power_bins(self, op, beam, index, volume_m3, edges):
+        """Integrate one energy component's solver births into MW per display bin."""
+        stages = self._component_power_stages(op, beam, index)
+        if stages is None:
             return None
-        capture, orbit_loss, cx_loss = (values[index] for values in fractions)
-        expected_mw = beam.power_MW * capture * (1.0 - orbit_loss) * (1.0 - cx_loss)
+        expected_mw = stages[-1]
         if expected_mw == 0:
             return np.zeros(len(edges) - 1)
         if index >= len(op.beam_birth_profiles_m3s):
@@ -1549,6 +1600,8 @@ class HIJassApp(ctk.CTk):
         Te = op.Te_keV or 1.0
         colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
         chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
+        components = model.beam_components()
+        line_losses = self._beamline_loss_fractions(op, components)
 
         # (1) beam geometry, torus top view --------------------------------
         ax = fig.add_subplot(221)
@@ -1595,7 +1648,7 @@ class HIJassApp(ctk.CTk):
         ax.set_xlim(-lim, lim)
         ax.set_ylim(-lim, lim)
         ax.set_aspect("equal")
-        ax.set_title(f"{self.active_device} - beam targeting geometry (top view)",
+        ax.set_title(f"{result.device} - beam targeting geometry (top view)",
                      fontsize=10, fontweight="bold")
         ax.set_xlabel("X [m]")
         ax.set_ylabel("Y [m]")
@@ -1606,7 +1659,12 @@ class HIJassApp(ctk.CTk):
         ax2 = ax.twinx()
         shine_lines = []
         for i, ch in enumerate(chords):
-            if ch is None:
+            f_shine, _, _ = line_losses[i]
+            if f_shine is not None:
+                shine_lines.append(f"NBI-{i + 1}: all-component shine-through {f_shine:.1%} "
+                                   f"(capture {1.0 - f_shine:.1%})")
+            beam = model.beams[i]
+            if ch is None or beam.power_MW <= 0.0 or beam.energy_fractions[0] == 0.0:
                 continue
             c = colors[i % len(colors)]
             ax.plot(ch["s"], ch["survival"], color=c, lw=1.6,
@@ -1614,19 +1672,17 @@ class HIJassApp(ctk.CTk):
             b = ch["birth"]
             ax2.plot(ch["s"], b / (b.max() if b.max() > 0 else 1.0), color=c,
                      lw=1.2, ls=":", label=f"NBI-{i + 1} birth rate")
-            f_capt = op.f_capture[i] if op.f_capture else ch["f_capt"]
-            shine_lines.append(f"NBI-{i + 1}: shine-through {100.0 * (1.0 - f_capt):.1f}%  "
-                               f"(capture {100.0 * f_capt:.1f}%)")
         ax.set_xlabel("distance along beam from plasma entry [m]")
         ax.set_ylabel(r"neutral survival $I(s)/I_0$")
         ax.set_ylim(0.0, 1.03)
         ax2.set_ylabel("fast-ion birth rate (norm.)")
         ax2.set_ylim(0.0, 1.05)
-        ax.set_title("Beam stopping & fast-ion birth rate", fontsize=10)
+        ax.set_title("Chord preview: full-energy component only", fontsize=10)
         ax.grid(alpha=0.2)
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
-        ax.legend(h1 + h2, l1 + l2, fontsize=7, loc="upper right")
+        if h1 or h2:
+            ax.legend(h1 + h2, l1 + l2, fontsize=7, loc="upper right")
         if shine_lines:
             ax.text(0.97, 0.5, "\n".join(shine_lines), transform=ax.transAxes,
                     fontsize=7.5, va="center", ha="right",
@@ -1637,16 +1693,19 @@ class HIJassApp(ctk.CTk):
         edges = np.linspace(0.0, 1.0, 26)
         widths = np.diff(edges)
         total = np.zeros_like(widths)
-        cutoffs = []
         notes = []
         plotted = 0
         unavailable = False
-        for i, beam in enumerate(model.beams):
-            power_mw = self._deposition_power_bins(op, beam, i, result.volume_m3, edges)
-            if power_mw is None:
+        line_bins = [[] for _ in model.beams]
+        for index, (line, beam) in enumerate(components):
+            bins = self._deposition_power_bins(op, beam, index, result.volume_m3, edges)
+            line_bins[line].append((beam, bins))
+        for i, rows in enumerate(line_bins):
+            if not rows or any(bins is None for _, bins in rows):
                 notes.append(f"NBI-{i + 1}: spatial profile unavailable")
                 unavailable = True
                 continue
+            power_mw = np.sum([bins for _, bins in rows], axis=0)
             if not np.any(power_mw):
                 notes.append(f"NBI-{i + 1}: zero deposited power")
                 continue
@@ -1654,15 +1713,15 @@ class HIJassApp(ctk.CTk):
             ax.stairs(power_mw / widths, edges, color=c, lw=1.3, label=f"NBI-{i + 1}")
             total += power_mw
             plotted += 1
-            rc = self._orbit_cutoff_rho(beam, plasma)
-            if rc is not None and rc < 0.999:
-                cutoffs.append(rc)
-                ax.axvline(rc, color=c, ls="--", lw=1.0, alpha=0.75)
+            for beam, bins in rows:
+                if not np.any(bins):
+                    continue
+                rc = self._orbit_cutoff_rho(beam, plasma)
+                if rc is not None and rc < 0.999:
+                    ax.axvline(rc, color=c, ls="--", lw=1.0, alpha=0.75,
+                               label=f"NBI-{i + 1} {beam.beam_energy_keV:g} keV cutoff")
         if plotted > 1 and not unavailable:
             ax.stairs(total / widths, edges, color="k", lw=2.0, label="total")
-        if cutoffs:
-            ax.axvspan(min(cutoffs), 1.0, color="0.5", alpha=0.12,
-                       label=r"hard cutoff ($\rho>\rho_{cut}$)")
         if notes:
             ax.text(0.03, 0.97, "\n".join(notes), transform=ax.transAxes, va="top", fontsize=8)
         ax.set_xlabel(r"normalised flux radius $\rho$")
@@ -1677,13 +1736,13 @@ class HIJassApp(ctk.CTk):
         ax = fig.add_subplot(224)
         te = op.Te_keV or 1e-3
         vol = result.volume_m3
-        for i, beam in enumerate(model.beams):
+        for index, (i, beam) in enumerate(components):
+            stages = self._component_power_stages(op, beam, index)
+            if stages is None or stages[-1] <= 0.0:
+                continue
             sp = beam.species.upper()
             eb = beam.beam_energy_keV
-            f_capt = op.f_capture[i] if op.f_capture else 1.0
-            f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-            f_cx = op.f_cx_loss[i] if op.f_cx_loss else plasma.cx_loss_fraction
-            p_use = beam.power_MW * 1e6 * f_capt * (1.0 - f_orb) * (1.0 - f_cx)
+            p_use = stages[-1] * 1e6
             tau_s = physics.thermalization_time(op.ne0_m3, te, eb, sp)
             nb0_i = p_use * tau_s / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
             grid = np.linspace(1e-3, eb, 300)
@@ -1695,9 +1754,10 @@ class HIJassApp(ctk.CTk):
         ax.set_xlabel("E [keV]")
         ax.set_ylabel(r"$f(E)$ [$\mathrm{m}^{-3}\,\mathrm{keV}^{-1}$]")
         ax.set_ylim(bottom=0.0)
-        ax.set_title("Steady-state slowing-down distribution", fontsize=10)
+        ax.set_title("Component slowing-down spectra (0-D estimate)", fontsize=10)
         ax.grid(alpha=0.2)
-        ax.legend(fontsize=7)
+        if ax.lines:
+            ax.legend(fontsize=7)
 
         fig.tight_layout()
         self.dep_canvas.draw_idle()
@@ -1898,7 +1958,9 @@ class HIJassApp(ctk.CTk):
         rho_tau = rho[:edge_cut]
         ne_floor = np.maximum(density[:edge_cut], 1.0e17)
         te_floor = np.maximum(te_profile[:edge_cut], 0.05)
-        for i, beam in enumerate(model.beams):
+        for i, beam in model.beam_components():
+            if beam.power_MW <= 0.0:
+                continue
             sp = beam.species.upper()
             eb = beam.beam_energy_keV
             tau_prof = np.array([
@@ -1910,7 +1972,8 @@ class HIJassApp(ctk.CTk):
                    xlabel=r"$\rho$", ylabel=r"$\tau_S$ [ms]")
         ax_tau.set_yscale("log")
         ax_tau.grid(alpha=0.3, which="both")
-        ax_tau.legend(fontsize=7)
+        if ax_tau.lines:
+            ax_tau.legend(fontsize=7)
 
         # n0(rho): background-neutral density behind the active CX-loss model
         # (off / flat in "manual fraction"; a uniform value in "manual n0/ne";
@@ -1981,15 +2044,15 @@ class HIJassApp(ctk.CTk):
             )
             bt_total = np.zeros_like(rho)
             vol = result.volume_m3
-            for i, beam in enumerate(model.beams):
+            for index, (_, beam) in enumerate(model.beam_components()):
                 sp = beam.species.upper()
                 if sp not in ("D", "T"):
                     continue
+                stages = self._component_power_stages(op, beam, index)
+                if stages is None or stages[-1] <= 0.0:
+                    continue
                 eb = beam.beam_energy_keV
-                f_capt = op.f_capture[i] if op.f_capture else 1.0
-                f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-                f_cx = op.f_cx_loss[i] if op.f_cx_loss else plasma.cx_loss_fraction
-                p_use = beam.power_MW * 1e6 * f_capt * (1.0 - f_orb) * (1.0 - f_cx)
+                p_use = stages[-1] * 1e6
                 tau_s0 = physics.thermalization_time(ne_axis, te_c, eb, sp)
                 nb0_axis = p_use * tau_s0 / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
                 target_n = nT0_axis if sp == "D" else nD0_axis
@@ -2224,30 +2287,38 @@ class HIJassApp(ctk.CTk):
         lines.append(f"  orbit model: {orbit_label}")
         a = plasma.minor_radius
         wide = False
-        for i, b in enumerate(model.beams):
+        components = model.beam_components()
+        for i, (shine, orbit, cx) in enumerate(self._beamline_loss_fractions(op, components)):
+            lines.append(f"  NBI-{i + 1}: shine-through={self._fmt(shine)}, "
+                         f"first-orbit={self._fmt(orbit)}, CX={self._fmt(cx)}")
+        for index, (i, b) in enumerate(components):
+            if b.power_MW <= 0.0:
+                continue
+            label = f"NBI-{i + 1} ({b.beam_energy_keV:g} keV)"
             sp = b.species.upper()
             rho_li = physics.larmor_radius_m(b.beam_energy_keV, plasma.toroidal_field, sp)
-            f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
+            stages = self._component_power_stages(op, b, index)
+            f_orb = self._fmt(op.f_orbit_loss[index] if stages and stages[1] > 0.0 else None, "{:.3f}")
             if orbit_model == "st_pphi":
-                lines.append(f"  NBI-{i + 1}: solver f_orbit = {f_orb:.3f}")
+                lines.append(f"  {label}: solver f_orbit = {f_orb}")
             elif st_orbit:
                 w = physics.st_orbit_widths(
                     b.beam_energy_keV, plasma.toroidal_field, plasma.plasma_current / 1e6,
                     plasma.major_radius, a, plasma.elongation, plasma.triangularity, sp)
                 f_c = 1.0 - w["f_trap"]
                 lines.append(
-                    f"  NBI-{i + 1}: rho_Li = {rho_li / a:.2f} a,  rho_theta = {w['rho_theta'] / a:.2f} a,  "
+                    f"  {label}: rho_Li = {rho_li / a:.2f} a,  rho_theta = {w['rho_theta'] / a:.2f} a,  "
                     f"w_pass = {w['w_pass'] / a:.2f} a,  w_ban = {w['w_ban'] / a:.2f} a,")
                 lines.append(
                     f"          q_a = {w['q_a']:.1f},  passing f_c = {f_c:.2f} / trapped f_t = {w['f_trap']:.2f},  "
-                    f"f_orbit = {f_orb:.3f}")
+                    f"f_orbit = {f_orb}")
                 wide = wide or w["w_ban"] / a > 0.5
             else:
                 dr = physics.passing_orbit_width(
                     b.beam_energy_keV, plasma.toroidal_field, plasma.plasma_current / 1e6,
                     plasma.major_radius, a, plasma.elongation, sp)
-                lines.append(f"  NBI-{i + 1}: rho_Li = {rho_li * 100:.1f} cm ({rho_li / a:.2f} a), "
-                             f"passing orbit dr = {dr * 100:.1f} cm ({dr / a:.2f} a), f_orbit = {f_orb:.3f}")
+                lines.append(f"  {label}: rho_Li = {rho_li * 100:.1f} cm ({rho_li / a:.2f} a), "
+                             f"passing orbit dr = {dr * 100:.1f} cm ({dr / a:.2f} a), f_orbit = {f_orb}")
                 wide = wide or rho_li / a > 0.3 or dr / a > 0.3
         if st_orbit:
             lines.append("  ST orbit models: widths from the poloidal gyroradius rho_theta (not q*rho_Li).")
@@ -2267,7 +2338,7 @@ class HIJassApp(ctk.CTk):
             ratio = plasma.cx_n0_over_ne if cx_mode == "manual_n0" else plasma.cx_n0_lcfs_over_ne
             ratio_label = "n0/ne" if cx_mode == "manual_n0" else "n0_LCFS/ne"
             lines.append(f"CX loss: {cx_label}, {ratio_label}={ratio:.2g}  "
-                         f"(docs/CX_model.tex Sec.2 survival integral; gamma_cx / f_cx,N / f_cx,P per beam on the Dashboard)")
+                         f"(docs/CX_model.tex Sec.2 survival integral; power-weighted CX losses on the Dashboard)")
             lines.append("  sigma_cx: Janev & Smith (1993) Sec.2.3.1 form, refit by Swaczyna, Bzowski & Kubiak")
             lines.append("  (arXiv:2411.13174, 2024, Eq. A1) -- 5% accuracy 1-100 keV/amu.")
             if cx_mode == "penetration":
@@ -2289,8 +2360,8 @@ class HIJassApp(ctk.CTk):
             lines.append("  No validated tau_phi (momentum confinement time) scaling exists; tau_phi~tau_E,i is a")
             lines.append("  crude, commonly-used stand-in, so treat v_phi's absolute scale as order-of-magnitude.")
         if getattr(plasma, "enable_beam_beam", False):
-            lines.append("Beam-beam fusion: ON -- reduced, monoenergetic-population estimate (NBI-1 x NBI-2 only,")
-            lines.append("  each at its own average fast-ion energy); NOT a full 2-D slowing-down-spectrum integral.")
+            lines.append("Beam-beam fusion: ON -- pairs components across NBI-1 and NBI-2")
+            lines.append("  using each component's population and mean fast-ion energy.")
             lines.append("  Folded into the D-T/D-D fusion power and neutron-rate totals above and into the")
             lines.append("  Scan tab's Neutrons group; H-containing and T-T pairs contribute no modeled fusion.")
         else:
@@ -2334,10 +2405,18 @@ class HIJassApp(ctk.CTk):
         else:
             lines.append("Aux heating (ECRH/ICRH): off")
         lines.append("")
-        lines.append("Per-beam shine-through model:")
-        for i, beam in enumerate(model.beams):
+        lines.append("Per-component stopping and heating:")
+        for index, (i, beam) in enumerate(components):
+            if beam.power_MW <= 0.0:
+                continue
             e_per_amu = beam.beam_energy_keV / physics.beam_mass_number(beam.species.upper())
-            lines.append(f"  NBI-{i + 1}: {beam.shine_through_model}   E/A = {e_per_amu:.0f} keV/amu")
+            lines.append(f"  NBI-{i + 1}: {beam.power_MW:g} MW at {beam.beam_energy_keV:g} keV, "
+                         f"{beam.shine_through_model}, E/A = {e_per_amu:.0f} keV/amu")
+            stages = self._component_power_stages(op, beam, index)
+            if stages is not None and index < min(len(op.Le), len(op.Li)):
+                useful = stages[-1]
+                lines.append(f"    NBI electron / ion heating before delayed loss: "
+                             f"{useful * op.Le[index]:.3g} / {useful * op.Li[index]:.3g} MW")
             if beam.shine_through_model == "janev_suzuki" and not (100.0 <= e_per_amu <= 1.0e4):
                 lines.append("    ! Janev-Suzuki fit valid 100-1e4 keV/amu; input clipped.")
         lines.append("")
@@ -2430,7 +2509,8 @@ class HIJassApp(ctk.CTk):
         for index, beam in enumerate(self.model.beams, start=1):
             lines.append(f"NBI-{index}: {beam.species.upper()}    P={beam.power_MW:.3g} MW    "
                          f"E={beam.beam_energy_keV:.3g} keV    model={beam.shine_through_model}    "
-                         f"{'co' if beam.co_current else 'counter'}-current")
+                         f"{'co' if beam.co_current else 'counter'}-current   "
+                         f"E, E/2, E/3 shares: {'/'.join(f'{100 * f:g}' for f in beam.energy_fractions)}%")
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- presets
@@ -2475,6 +2555,7 @@ class HIJassApp(ctk.CTk):
 
         heating = self.MACHINE_HEATING_PRESETS.get(name, {})
         tangency_m = heating.get("tangency_m", {})
+        energy_fractions = heating.get("energy_fractions", {})
         shine_model = models["shine_through_model"]
         default_beams = [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)]
         for beam_index, (species, power, energy_keV, co_current) in enumerate(
@@ -2482,6 +2563,9 @@ class HIJassApp(ctk.CTk):
             self._set_entry(f"beam{beam_index}.species", species)
             self._set_entry(f"beam{beam_index}.power_MW", power)
             self._set_entry(f"beam{beam_index}.beam_energy_keV", energy_keV)
+            shares = energy_fractions.get(beam_index, DEFAULT_BEAM_ENERGY_FRACTIONS)
+            for (_, field), share in zip(BEAM_SHARE_FIELDS, shares):
+                self._set_entry(f"beam{beam_index}.{field}", 100.0 * share)
             getattr(self, f"beam_dir_var_{beam_index}").set("co" if co_current else "counter")
             getattr(self, f"shine_var_{beam_index}").set(shine_model)
             self._set_entry(f"beam{beam_index}.manual_shine_through_fraction", 0.01)
@@ -2524,13 +2608,19 @@ class HIJassApp(ctk.CTk):
         if not path:
             return
         op = self.last_result.op
+        model = self.last_result.model
         record = {
             "generated": datetime.now().isoformat(timespec="seconds"),
             "git_sha": self._git_sha(),
-            "device": self.active_device,
+            "device": self.last_result.device,
             "mode": self.mode,
-            "plasma": dataclasses.asdict(self.model.plasma),
-            "beams": [dataclasses.asdict(b) for b in self.model.beams],
+            "plasma": dataclasses.asdict(model.plasma),
+            "beams": [dataclasses.asdict(b) for b in model.beams],
+            "beam_components": [
+                {"beamline": line + 1, "species": beam.species, "energy_keV": beam.beam_energy_keV,
+                 "power_MW": beam.power_MW}
+                for line, beam in model.beam_components()
+            ],  # Same row order as operating_point's per-component arrays.
             "operating_point": dataclasses.asdict(op),
             "summary": self.last_result.summary,
         }
@@ -2607,6 +2697,15 @@ class HIJassApp(ctk.CTk):
 
         for i, beam in enumerate(beam_dicts[:2]):
             prefix = f"beam{i}"
+            fractions = beam.get("energy_fractions", DEFAULT_BEAM_ENERGY_FRACTIONS)
+            try:
+                shares = tuple(100.0 * float(fraction) for fraction in fractions)
+            except (TypeError, ValueError):
+                shares = ()
+            if len(shares) != len(BEAM_SHARE_FIELDS):
+                shares = ("", "", "")
+            for (_, field), share in zip(BEAM_SHARE_FIELDS, shares):
+                set_entry(f"{prefix}.{field}", share)
             for field in ("species", "power_MW", "beam_energy_keV", "tangent_R_m",
                           "tangent_Z_m", "manual_shine_through_fraction"):
                 if field in beam and beam[field] is not None:
