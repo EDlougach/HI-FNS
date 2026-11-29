@@ -246,6 +246,7 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 1.5, "central_density": 1.33e20,
             "n_e_min": 1.0e19, "n_e_max": 1.5e20, "density_peaking": 0.28, "temp_peaking": 0.5,
             "temp_peaking_i": 1.4, "profile_averaging": True,
+            "hydrogen_fraction": 0.0,
             "deuterium_fraction": 0.2, "tritium_fraction": 0.8, "tauE_e": 0.03, "tauE_i": 0.03,
             "confinement_mode": "Kaye NSTX H-mode",
         },
@@ -255,6 +256,7 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 15.0, "central_density": 1.0e20,
             "n_e_min": 5.0e19, "n_e_max": 1.5e20, "density_peaking": 0.1, "temp_peaking": 0.75,
             "temp_peaking_i": 0.75, "profile_averaging": True,
+            "hydrogen_fraction": 0.0,
             "deuterium_fraction": 0.5, "tritium_fraction": 0.5, "tauE_e": 3.7, "tauE_i": 3.7,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
@@ -264,6 +266,7 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 4.0, "central_density": 6.0e19,
             "n_e_min": 2.0e19, "n_e_max": 1.0e20, "density_peaking": 0.1, "temp_peaking": 0.75,
             "temp_peaking_i": 0.75, "profile_averaging": True,
+            "hydrogen_fraction": 0.0,
             "deuterium_fraction": 0.5, "tritium_fraction": 0.5, "tauE_e": 1.5, "tauE_i": 1.5,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
@@ -273,6 +276,7 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 0.75, "central_density": 1.0e20,
             "n_e_min": 1.0e19, "n_e_max": 1.0e20, "density_peaking": 0.1, "temp_peaking": 0.75,
             "temp_peaking_i": 0.75, "profile_averaging": True,
+            "hydrogen_fraction": 0.0,
             "deuterium_fraction": 1.0, "tritium_fraction": 0.0, "tauE_e": 0.03, "tauE_i": 0.03,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
@@ -282,7 +286,8 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 2.0, "central_density": 4.8e19,
             "n_e_min": 1.0e19, "n_e_max": 1.0e20, "density_peaking": 0.1, "temp_peaking": 0.25,
             "temp_peaking_i": 0.25, "profile_averaging": True,
-            "deuterium_fraction": 0.5, "tritium_fraction": 0.5, "tauE_e": 0.1, "tauE_i": 0.1,
+            "hydrogen_fraction": 1.0,
+            "deuterium_fraction": 0.0, "tritium_fraction": 0.0, "tauE_e": 0.1, "tauE_i": 0.1,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
         "TCV": {
@@ -291,6 +296,7 @@ class HIJassApp(ctk.CTk):
             "plasma_current_MA": 0.4, "central_density": 7.5e19,
             "n_e_min": 5.0e18, "n_e_max": 1.0e20, "density_peaking": 0.25, "temp_peaking": 0.75,
             "temp_peaking_i": 1.0, "profile_averaging": True,
+            "hydrogen_fraction": 0.0,
             "deuterium_fraction": 1.0, "tritium_fraction": 0.0, "tauE_e": 0.005, "tauE_i": 0.005,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
@@ -365,6 +371,7 @@ class HIJassApp(ctk.CTk):
         ("Central n_e [m^-3]", "central_density", 1.0e20),
         ("Scan n_e min [m^-3]", "n_e_min", 1.0e19),
         ("Scan n_e max [m^-3]", "n_e_max", 1.5e20),
+        ("H fraction", "hydrogen_fraction", 0.0),
         ("D fraction", "deuterium_fraction", 0.2),
         ("T fraction", "tritium_fraction", 0.8),
     ]
@@ -945,6 +952,8 @@ class HIJassApp(ctk.CTk):
     def _apply_inputs(self) -> list[str]:
         errors: list[str] = []
         plasma = self.model.plasma
+        fuel_fields = ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction")
+        fuel_fractions = {}
         for label, field, _ in self.PLASMA_FIELDS:
             raw = self.entries[f"plasma.{field}"].get()
             try:
@@ -952,7 +961,12 @@ class HIJassApp(ctk.CTk):
             except ValueError:
                 errors.append(label)
                 continue
-            if field == "plasma_current_MA":
+            if field in fuel_fields:
+                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+                    errors.append(f"{label} must be finite and between 0 and 1")
+                else:
+                    fuel_fractions[field] = value
+            elif field == "plasma_current_MA":
                 plasma.plasma_current = value * 1.0e6
             else:
                 setattr(plasma, field, value)
@@ -1019,10 +1033,15 @@ class HIJassApp(ctk.CTk):
             except ValueError:
                 errors.append(label)
 
-        total = plasma.deuterium_fraction + plasma.tritium_fraction
-        if total > 0:
-            plasma.deuterium_fraction /= total
-            plasma.tritium_fraction /= total
+        if len(fuel_fractions) == len(fuel_fields):
+            total = sum(fuel_fractions.values())
+            if total == 0.0:
+                errors.append("H/D/T fractions cannot all be zero")
+            elif fuel_fractions["hydrogen_fraction"] > 0.0 and abs(total - 1.0) > 1e-4:
+                errors.append("H/D/T fractions must sum to 1 when H is present")
+            else:
+                for field, fraction in fuel_fractions.items():
+                    setattr(plasma, field, fraction / total)
 
         for beam_index, beam in enumerate(self.model.beams):
             prefix = f"beam{beam_index}"
@@ -1243,7 +1262,9 @@ class HIJassApp(ctk.CTk):
         if rotation_mode == "off":
             v_phi_label = "off"
         else:
-            m_i_eff = plasma.deuterium_fraction * physics.M_D + plasma.tritium_fraction * physics.M_T
+            m_i_eff = (plasma.hydrogen_fraction * physics.M_H
+                       + plasma.deuterium_fraction * physics.M_D
+                       + plasma.tritium_fraction * physics.M_T)
             cs = np.sqrt(max((te0 or 0.0) + (ti0 or 0.0), 1e-6) * 1e3 * physics.E_CHARGE / max(m_i_eff, 1e-30))
             mach = op.v_phi_m_s / cs if cs > 0 else 0.0
             extra = f",  T_NBI={op.torque_total_Nm:.3f} N*m" if rotation_mode == "momentum_balance" else ""
@@ -2385,7 +2406,7 @@ class HIJassApp(ctk.CTk):
             f"ne_scan=[{p.n_e_min:.3g}, {p.n_e_max:.3g}] m^-3\n"
             f"n_GW={n_gw:.3g} m^-3    <n_e>/n_GW: {f_gw_c:.2f} at ne_c, "
             f"[{f_gw_lo:.2f} .. {f_gw_hi:.2f}] across the scan\n"
-            f"D/T={p.deuterium_fraction:.3g}/{p.tritium_fraction:.3g}    "
+            f"H/D/T={p.hydrogen_fraction:.3g}/{p.deuterium_fraction:.3g}/{p.tritium_fraction:.3g}    "
             f"conf={self.confinement_var.get()}\n"
             f"tauE,e used = {tau_e_str}    tauE,i used = {tau_i_str}\n"
             f"e-i equipartition={equip_state}    alpha self-heating={alpha_state}    "
@@ -2547,6 +2568,8 @@ class HIJassApp(ctk.CTk):
                 self.entries[key].delete(0, "end")
                 self.entries[key].insert(0, str(value))
 
+        if "hydrogen_fraction" not in plasma_dict:
+            set_entry("plasma.hydrogen_fraction", 0.0)
         for field, value in plasma_dict.items():
             if field == "plasma_current":
                 set_entry("plasma.plasma_current_MA", value / 1.0e6)
