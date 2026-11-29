@@ -303,23 +303,28 @@ class HIJassApp(ctk.CTk):
     # boxes; DANTE deliberately uses two different species; TCV's two real
     # beams are deliberately counter-injected relative to each other, sec.
     # E2). Species is always D or T -- this model has no mass entry for
-    # hydrogen (_BEAM_MASS_NUMBER in hotjass/physics.py) -- and both beams'
-    # tangent points are reset to (major_radius, 0) so they don't carry over
-    # a differently-scaled device's geometry.
+    # hydrogen (_BEAM_MASS_NUMBER in hotjass/physics.py).
+    # "tangency_m" maps each zero-based beam index to its HOT-JASS (R, Z)
+    # in metres, with DANTE using the PONTE coordinates.
     # JET/TCV/DANTE are cross-checked against the sourced shots in
     # docs/Validation/HI-Jass_validation.md (sec. E); ITER/ST40/T-15MD are
     # not validated anywhere in this repo -- see that section's caveats.
     MACHINE_HEATING_PRESETS = {
         "DANTE": {"beams": [("D", 10.0, 120.0, True), ("T", 0.1, 180.0, False)],
-                  "ecrh_MW": 2.0, "icrh_MW": 0.0},
+                  "ecrh_MW": 2.0, "icrh_MW": 0.0,
+                  "tangency_m": {0: (0.65, 0.0), 1: (0.65, 0.0)}},
         "ITER": {"beams": [("D", 16.5, 1000.0, True), ("D", 16.5, 1000.0, True)],
-                 "ecrh_MW": 20.0, "icrh_MW": 20.0},
+                 "ecrh_MW": 20.0, "icrh_MW": 20.0,
+                 "tangency_m": {0: (5.3, 0.6), 1: (5.3, -0.6)}},
         "JET": {"beams": [("D", 13.25, 108.0, True), ("D", 13.25, 108.0, True)],
-                "ecrh_MW": 0.0, "icrh_MW": 4.0},
+                "ecrh_MW": 0.0, "icrh_MW": 4.0,
+                "tangency_m": {0: (2.96, 0.0), 1: (2.96, 0.0)}},
         "ST40": {"beams": [("D", 2.7, 25.0, True), ("D", 0.0, 25.0, True)],
-                 "ecrh_MW": 0.0, "icrh_MW": 0.0},
+                 "ecrh_MW": 0.0, "icrh_MW": 0.0,
+                 "tangency_m": {0: (0.5, 0.0), 1: (0.5, 0.0)}},
         "T-15MD": {"beams": [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)],
-                   "ecrh_MW": 10.0, "icrh_MW": 0.0},
+                   "ecrh_MW": 10.0, "icrh_MW": 0.0,
+                   "tangency_m": {0: (1.2, 0.1), 1: (1.2, -0.1)}},
         # NBI-1: original 2015 beam (Karpushov et al. 2017), co-current.
         # NBI-2: second, high-energy beam, counter-current -- TCV's two real
         # beams are deliberately tangentially opposed for low/no net torque.
@@ -327,7 +332,8 @@ class HIJassApp(ctk.CTk):
         # 187 (2023) 113384 (both beams share the same 0.736 m tangent
         # radius, off-axis relative to R0=0.88 m).
         "TCV": {"beams": [("D", 1.3, 28.0, True), ("D", 1.0, 55.0, False)],
-                "ecrh_MW": 4.5, "icrh_MW": 0.0, "tangent_R_m": 0.736},
+                "ecrh_MW": 4.5, "icrh_MW": 0.0,
+                "tangency_m": {0: (0.736, 0.0), 1: (0.736, 0.0)}},
     }
 
     PLASMA_FIELDS = [
@@ -2377,9 +2383,7 @@ class HIJassApp(ctk.CTk):
         major_radius = preset["major_radius"]
 
         heating = self.MACHINE_HEATING_PRESETS.get(name, {})
-        # Tangent radius defaults to on-axis (major_radius) unless a device
-        # has a known real, generally off-axis tangency (e.g. TCV's 0.736 m).
-        tangent_R_m = heating.get("tangent_R_m", major_radius)
+        tangency_m = heating.get("tangency_m", {})
         default_beams = [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)]
         for beam_index, (species, power, energy_keV, co_current) in enumerate(
                 heating.get("beams", default_beams)):
@@ -2389,8 +2393,9 @@ class HIJassApp(ctk.CTk):
             getattr(self, f"beam_dir_var_{beam_index}").set("co" if co_current else "counter")
             # Reset tangent geometry too, so it doesn't carry over a
             # previously-selected, differently-scaled device's beam aiming.
+            tangent_R_m, tangent_Z_m = tangency_m.get(beam_index, (major_radius, 0.0))
             self._set_entry(f"beam{beam_index}.tangent_R_m", tangent_R_m)
-            self._set_entry(f"beam{beam_index}.tangent_Z_m", 0.0)
+            self._set_entry(f"beam{beam_index}.tangent_Z_m", tangent_Z_m)
         self._set_entry("aux.p_ecrh_MW", heating.get("ecrh_MW", 0.0))
         self._set_entry("aux.p_icrh_MW", heating.get("icrh_MW", 0.0))
 
