@@ -1,0 +1,9 @@
+{
+  "species": "T",
+  "dir1": "co-current",
+  "dir2": "counter-current",
+  "rt1": 0.5,
+  "rt2": 0.6,
+  "ip": true,
+  "density": "10.0"
+}

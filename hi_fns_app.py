@@ -15,6 +15,7 @@ import os
 import queue
 import subprocess
 import threading
+import textwrap
 import traceback
 import webbrowser
 from datetime import datetime
@@ -596,18 +597,18 @@ class HIJassApp(ctk.CTk):
             setattr(self, f"shine_var_{beam_index}", var)
             r = len(section.body.grid_slaves()) // 2
             ctk.CTkLabel(section.body, text="Shine-through model", anchor="w").grid(
-                row=r, column=0, padx=8, pady=(8, 2), sticky="w")
+                row=r, column=0, columnspan=2, padx=8, pady=(8, 2), sticky="w")
             ctk.CTkSegmentedButton(
                 section.body, values=list(SHINE_LABEL_TO_MODEL), variable=var,
-            ).grid(row=r, column=1, padx=8, pady=(8, 2), sticky="ew")
+            ).grid(row=r + 1, column=0, columnspan=2, padx=8, pady=(0, 2), sticky="ew")
             dir_var = ctk.StringVar(value=self._saved.get(
                 f"beam{beam_index}._dir", "co" if beam.co_current else "counter"))
             setattr(self, f"beam_dir_var_{beam_index}", dir_var)
             ctk.CTkLabel(section.body, text="Injection vs Ip", anchor="w").grid(
-                row=r + 1, column=0, padx=8, pady=(6, 2), sticky="w")
+                row=r + 2, column=0, padx=8, pady=(6, 2), sticky="w")
             ctk.CTkSegmentedButton(
                 section.body, values=["co", "counter"], variable=dir_var,
-            ).grid(row=r + 1, column=1, padx=8, pady=(6, 2), sticky="ew")
+            ).grid(row=r + 2, column=1, padx=8, pady=(6, 2), sticky="ew")
             row += 1
 
         # "Losses" groups every "how is this computed" selector (confinement
@@ -837,11 +838,13 @@ class HIJassApp(ctk.CTk):
             command=lambda _: self._render_powerflow(self.last_result) if self.last_result else None,
         ).pack(side="left")
         self.pf_fig, self.pf_canvas, holder = self._plot_area(pf_tab, figsize=(9.5, 6.2))
+        self.pf_fig.set_layout_engine("constrained")
         holder.pack(fill="both", expand=True)
 
     def _build_profiles_tab(self):
         self.prof_fig, self.prof_canvas, holder = self._plot_area(
             self.tv_op.tab("Profiles"), figsize=(13.5, 6.2))
+        self.prof_fig.set_layout_engine("constrained")
         holder.pack(fill="both", expand=True)
 
     def _build_fusion_tab(self):
@@ -854,6 +857,7 @@ class HIJassApp(ctk.CTk):
 
     def _build_summary_tab(self):
         self.sum_fig, self.sum_canvas, holder = self._plot_area(self.tv_scan.tab("Summary"), figsize=(11, 8))
+        self.sum_fig.set_layout_engine("constrained")
         holder.pack(fill="both", expand=True)
 
     def _plot_area(self, parent, figsize=(7.5, 5.5)):
@@ -1424,7 +1428,6 @@ class HIJassApp(ctk.CTk):
             drawers.get(view, self._pf_waterfall)(fig.add_subplot(111), v)
         closure = v["P_inj"] - (v["shine"] + v["orbit"] + v["cx"] + v["P_e"] + v["P_i"])
         fig.suptitle(f"NBI power-flow audit   (closure error {closure:+.3f} MW)", fontsize=11)
-        fig.tight_layout(rect=(0, 0, 1, 0.93))
         self.pf_canvas.draw_idle()
 
     @staticmethod
@@ -1448,28 +1451,34 @@ class HIJassApp(ctk.CTk):
             ax.text(i, bottom + max(height, 0.0) + 0.02 * max(P_inj, 1e-9),
                     f"{height:.2f}", ha="center", va="bottom", fontsize=8)
         ax.set_xticks(range(len(bars)))
-        ax.set_xticklabels(labels, fontsize=8)
+        ax.set_xticklabels(labels, fontsize=7)
         ax.set_ylabel("power [MW]")
         ax.set_title("Waterfall", fontsize=10)
+        ax.margins(y=0.15)
+        ax.set_ylim(bottom=0)
         ax.grid(axis="y", alpha=0.3)
 
     @staticmethod
     def _pf_pie(ax, v):
         P_inj = v["P_inj"]
         wedges = [v["shine"], v["orbit"], v["cx"], v["P_e"], v["P_i"]]
-        names = ["shine-through", "first-orbit", "charge-exchange", "electron heating", "ion heating"]
+        names = ["shine-through", "orbit loss", "CX loss", "electrons", "ions"]
         colors = ["#c0504d", "#b03a37", "#d98b88", "#3fa7a7", "#e0913a"]
         keep = [(w, n, c) for w, n, c in zip(wedges, names, colors) if w > 1e-9]
         if keep:
             ws, ns, cs = zip(*keep)
-            ax.pie(ws, labels=[f"{n}\n{w:.2f} MW" for n, w in zip(ns, ws)],
-                   colors=cs, autopct="%1.0f%%", textprops={"fontsize": 8}, startangle=90)
+            slices, _ = ax.pie(ws, colors=cs, startangle=90)
+            total = sum(ws)
+            labels = [f"{name}: {power:.2f} MW ({power / total:.0%})"
+                      for name, power in zip(ns, ws)]
+            ax.legend(slices, labels, loc="upper center", bbox_to_anchor=(0.5, 0),
+                      ncol=2, fontsize=7, frameon=False, columnspacing=1, borderaxespad=0)
         ax.set_title(f"Split of $P_{{inj}}$ = {P_inj:.2f} MW", fontsize=10)
 
     @staticmethod
     def _pf_sankey(ax, v):
         ax.axis("off")
-        ax.set_title("Sankey", fontsize=10, pad=2)
+        ax.set_title("Sankey", fontsize=10, pad=8)
         P_inj = v["P_inj"]
         if P_inj <= 1e-9:
             ax.text(0.5, 0.5, "no injected power", ha="center", va="center", fontsize=9)
@@ -1481,7 +1490,7 @@ class HIJassApp(ctk.CTk):
         if abs(resid) > 1e-3 * P_inj:
             outs.append(("closure", resid, -1))
         flows = [P_inj] + [-w for _, w, _ in outs]
-        labels = ["$P_{inj}$"] + [f"{n}\n{w:.2f}" for n, w, _ in outs]
+        labels = ["$P_{inj}$"] + [name for name, _, _ in outs]
         orientations = [0] + [o for _, _, o in outs]
         pathlengths = [0.35]
         up = 0
@@ -1493,7 +1502,11 @@ class HIJassApp(ctk.CTk):
                             gap=0.5, radius=0.08, shoulder=0.03)
             sankey.add(flows=flows, labels=labels, orientations=orientations,
                        pathlengths=pathlengths, facecolor="#3b6fb0", edgecolor="black", lw=0.6)
-            for bunch in sankey.finish():
+            diagrams = sankey.finish()
+            # Sankey fixes both axis limits before choosing datalim adjustment.
+            # Fit the axes box instead so those limits and equal scales both hold.
+            ax.set_aspect("equal", adjustable="box")
+            for bunch in diagrams:
                 for text in bunch.texts + [bunch.text]:
                     text.set_fontsize(7)
         except Exception:
@@ -1679,7 +1692,7 @@ class HIJassApp(ctk.CTk):
         lim = (R0 + a) * 1.32
         ax.set_xlim(-lim, lim)
         ax.set_ylim(-lim, lim)
-        ax.set_aspect("equal")
+        ax.set_aspect("equal", adjustable="box")
         ax.set_title(f"{result.device} - beam targeting geometry (top view)",
                      fontsize=10, fontweight="bold")
         ax.set_xlabel("X [m]")
@@ -1836,7 +1849,7 @@ class HIJassApp(ctk.CTk):
         ax = fig.add_axes([0.0, 0.0, 1.0, 1.0])
         ax.set_xlim(-1.35, 1.35)
         ax.set_ylim(-1.35, 1.35)
-        ax.set_aspect("equal")
+        ax.set_aspect("equal", adjustable="box")
         ax.axis("off")
         cols = ["#e6194B", "#3cb44b", "#4363d8"]
         for k in range(3):
@@ -1981,9 +1994,7 @@ class HIJassApp(ctk.CTk):
         ax_t.plot(rho, te_profile, label=r"$T_e$")
         ax_t.plot(rho, ti_profile, label=r"$T_i$")
         p_ti_show = plasma.temp_peaking if plasma.temp_peaking_i < 0 else plasma.temp_peaking_i
-        ax_t.set(title=r"$T_e(\rho),\ T_i(\rho)$; $p_{Te}=%.2f$, $p_{Ti}=%.2f$"
-                 % (plasma.temp_peaking, p_ti_show),
-                 xlabel=r"$\rho$", ylabel=r"$T$ [keV]")
+        ax_t.set(title="Temperature", xlabel=r"$\rho$", ylabel=r"$T$ [keV]")
         ax_t.grid(alpha=0.3)
         ax_t.legend()
 
@@ -2007,13 +2018,18 @@ class HIJassApp(ctk.CTk):
                 physics.thermalization_time(float(ne_i), float(te_i), eb, sp)
                 for ne_i, te_i in zip(ne_floor, te_floor)
             ])
-            ax_tau.plot(rho_tau, tau_prof * 1e3, label=f"NBI-{i + 1} {sp} {eb:.0f} keV")
-        ax_tau.set(title=r"$\tau_S(\rho)$ (thermalization time)",
+            ax_tau.plot(rho_tau, tau_prof * 1e3, label=f"NBI-{i + 1} · {eb:.0f} keV")
+        ax_tau.set(title="Thermalization",
                    xlabel=r"$\rho$", ylabel=r"$\tau_S$ [ms]")
         ax_tau.set_yscale("log")
         ax_tau.grid(alpha=0.3, which="both")
         if ax_tau.lines:
-            ax_tau.legend(fontsize=7)
+            key = fig.add_subplot(248)
+            key.set_axis_off()
+            handles, labels = ax_tau.get_legend_handles_labels()
+            key.legend(handles, labels, loc="center", fontsize=7, frameon=False,
+                       title="Thermalization curves", title_fontsize=7,
+                       handlelength=1.2, borderaxespad=0)
 
         # n0(rho): background-neutral density behind the active CX-loss model
         # (off / flat in "manual fraction"; a uniform value in "manual n0/ne";
@@ -2023,7 +2039,7 @@ class HIJassApp(ctk.CTk):
         ax_n0 = fig.add_subplot(244)
         cx_mode = getattr(plasma, "cx_model", "manual_fraction")
         if cx_mode == "manual_fraction":
-            ax_n0.text(0.5, 0.5, "CX-loss model: manual fraction\n(no n0 profile)",
+            ax_n0.text(0.5, 0.5, "CX: manual fraction\n(no neutral profile)",
                        ha="center", va="center", transform=ax_n0.transAxes,
                        fontsize=9, color="0.45")
             ax_n0.set_xticks([])
@@ -2055,10 +2071,8 @@ class HIJassApp(ctk.CTk):
         ax_s.plot(plasma.major_radius + plasma.minor_radius * np.cos(theta + np.arcsin(delta) * np.sin(theta)),
                   plasma.elongation * plasma.minor_radius * np.sin(theta))
         ax_s.plot(plasma.major_radius, 0.0, marker="+", color="tab:red", markersize=9, markeredgewidth=1.5)
-        ax_s.set(title=r"Shape: $R_0=%.2f$, $a=%.2f$, $\kappa=%.2f$, $\delta=%.2f$"
-                 % (plasma.major_radius, plasma.minor_radius, plasma.elongation, plasma.triangularity),
-                 xlabel=r"$R$ [m]", ylabel=r"$Z$ [m]")
-        ax_s.set_aspect("equal")
+        ax_s.set(title="Cross-section", xlabel=r"$R$ [m]", ylabel=r"$Z$ [m]")
+        ax_s.set_aspect("equal", adjustable="box")
         ax_s.grid(alpha=0.3)
 
         # Use the solver's local D-T and D-D profiles when available.
@@ -2103,19 +2117,24 @@ class HIJassApp(ctk.CTk):
                         rho, nb0_axis, nD0_axis, te_c, eb, ne_axis, sh_n, p_te)
         ax_pf.plot(rho_pf, th_total / 1e3, label="thermal")
         ax_pf.plot(rho_pf, bt_total / 1e3, label="beam-plasma")
-        ax_pf.set(title=r"$P_{fus}(\rho)$  (D-T + D-D)",
+        ax_pf.set(title="Fusion density",
                   xlabel=r"$\rho$", ylabel=r"$P_{fus}$ [kW/m$^3$]")
         ax_pf.grid(alpha=0.3)
         ax_pf.legend(fontsize=7)
 
         ax_f = fig.add_subplot(247)
         ax_f.axis("off")
-        ax_f.text(0, 0.85, "Profiles / 0-D balance", fontsize=11, weight="bold")
-        ax_f.text(0, 0.60, r"$n_e(\rho)=n_{e0}(1-\rho^2)^{2p_n}$", fontsize=9)
-        ax_f.text(0, 0.40, r"$T_{e,i}(\rho)=T_{e0,i0}(1-\rho^2)^{2p_T}$", fontsize=9)
-        ax_f.text(0, 0.20, r"$T_e$, $T_i$ solved at the central $n_e$", fontsize=9)
+        ax_f.text(0, 0.85, "Profile parameters", fontsize=10, weight="bold")
+        ax_f.text(0, 0.60, r"$n_e(\rho)=n_{e0}(1-\rho^2)^{2p_n}$", fontsize=8)
+        ax_f.text(0, 0.40, r"$T_{e,i}(\rho)=T_{e0,i0}(1-\rho^2)^{2p_T}$", fontsize=8)
+        ax_f.text(0, 0.20, rf"$p_{{Te}}={plasma.temp_peaking:.2f}$, $p_{{Ti}}={p_ti_show:.2f}$",
+                  fontsize=8)
 
-        fig.tight_layout()
+        for ax in fig.axes:
+            ax.title.set_fontsize(9)
+            ax.xaxis.label.set_fontsize(8)
+            ax.yaxis.label.set_fontsize(8)
+            ax.tick_params(which="both", labelsize=7)
         self.prof_canvas.draw_idle()
 
     def _render_scan_plot(self):
@@ -2228,7 +2247,8 @@ class HIJassApp(ctk.CTk):
         plasma = self.model.plasma
         fig = self.sum_fig
         fig.clear()
-        axes = fig.subplots(3, 4, squeeze=False)
+        grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 1.25))
+        axes = [fig.add_subplot(grid[row, col]) for row in range(3) for col in range(4)]
         density_axis = scan["n_e"] / 1e20
         theta = np.linspace(0, 2 * np.pi, 400)
         delta = np.clip(plasma.triangularity, -0.999, 0.999)
@@ -2266,20 +2286,26 @@ class HIJassApp(ctk.CTk):
                                           ax.plot(density_axis, scan["Pr_fast"], label=r"$p_{fast}$"))),
             ("Toroidal beta [%]", lambda ax: ax.plot(density_axis, scan["beta_T"])),
         ]
-        for ax, (title, draw) in zip(axes.flat, panels):
+        for index, (ax, (title, draw)) in enumerate(zip(axes, panels)):
             draw(ax)
             ax.set_title(title, fontsize=9)
             ax.grid(alpha=0.25)
             ax.tick_params(labelsize=7)
             if title == "Geometry [m]":
-                ax.set_aspect("equal")
-            else:
+                ax.set_aspect("equal", adjustable="box")
+            elif index >= 8:
                 ax.set_xlabel(r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]", fontsize=7)
             if title in ("Temperature [keV]", "Heating [MW]", r"Species n [$\mathrm{m}^{-3}$]",
                          "Fusion power [MW]", "Times [s]", "Pressure [Pa]", "Losses [MW]", "Neutron rate [1/s]"):
-                ax.legend(fontsize=6, ncol=2)
-        fig.text(0.02, 0.005, self._summary_parameters(), fontsize=7, va="bottom", family="monospace")
-        fig.subplots_adjust(left=0.06, right=0.98, top=0.95, bottom=0.22, wspace=0.3, hspace=0.42)
+                ax.legend(fontsize=6, handlelength=1.0, labelspacing=0.25, borderpad=0.25)
+        details = fig.add_subplot(grid[3, :])
+        details.set_axis_off()
+        params = "\n".join(textwrap.fill(line, width=96, subsequent_indent="  ")
+                           for line in self._summary_parameters().splitlines())
+        footer = details.text(0, 0.98, params, transform=details.transAxes,
+                              fontsize=7, va="top", family="monospace")
+        # The footer has its own row and must not squeeze the plot columns.
+        footer.set_in_layout(False)
         self.sum_canvas.draw_idle()
 
     # --------------------------------------------------------------- helpers

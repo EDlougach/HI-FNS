@@ -1,0 +1,12 @@
+# Extra deps for this prototype only -- NOT added to the main app's
+# requirements.txt. matplotlib/numpy already come from the main .venv.
+#
+# panel, ipympl are the two you'd expect. The other three were only
+# discovered by actually running the server: pn.pane.Matplotlib(...,
+# interactive=True) routes through Panel's ipywidgets bridge even outside
+# Jupyter, which needs ipykernel + ipywidgets_bokeh too, or it fails at
+# first request with ModuleNotFoundError (not at import time).
+panel>=1.9,<2
+ipympl
+ipykernel
+ipywidgets_bokeh

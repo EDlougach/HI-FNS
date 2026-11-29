@@ -1,0 +1,77 @@
+HOT-Jass dialog-based GUI -- recommendations for next steps
+=============================================================
+STATUS (2026-09-20): every item below has been implemented and verified in
+Panel_proto/app_dialog.py. Full mechanism detail + what was actually
+confirmed (vs. what turned out to need a fix) is in Panel_proto/README.md's
+"GUI_design_next_steps.txt, implemented and verified" section. This file is
+kept as the original priority list, with a one-line result noted per item.
+
+Already confirmed working (across app_dashboard.py and app_dialog.py):
+  - Modal dialogs: sizing, background_close, custom title bar, nested
+    (dialog-opens-dialog), non-modal FloatPanel, default-fullscreen +
+    resizable by drag.
+  - Standard controls: dropdown, radio buttons, sliders, checkbox --
+    reactively redrawing a real Matplotlib figure.
+  - View switching (Geometry / Multi-plot / Text) inside a scrollable,
+    fixed-height container.
+  - References-style clickable links and buttons.
+  - Background calculation with a determinate progress bar + busy spinner
+    (threading.Thread + pn.state.execute).
+  - Hover tooltips, Save/Load config via the File System Access API,
+    multi-tab session isolation (app_dashboard.py).
+  - Layout fix: put all clickable actions in a bar right under the title,
+    not at the bottom, so they survive shrinking the dialog.
+  - z-index fix: FloatPanel needs a raw_css override to render above an
+    open Modal.
+
+Priority list -- all DONE:
+
+1. Typed / validated numeric input -- DONE. A hand-validated TextInput
+   (central density), red border + inline message on invalid entry, and a
+   real consequence (gates the scan via an error dialog).
+
+2. Keyboard shortcuts -- DONE, after fixing a real bug. Enter/Escape route
+   to whichever dialog is topmost. The bug: querySelectorAll doesn't cross
+   shadow-DOM boundaries, so hunting for a <button> inside a found
+   .dialog-container silently found nothing until the search itself
+   learned to walk nested shadow roots too. Focus trap / Tab-order was NOT
+   tested (out of scope this round).
+
+3. Accordion / collapsible sections inside a resizable dialog -- DONE.
+   pn.Accordion (3 sections, grouped by purpose) confirmed working inside
+   the resizable pn.Modal body, multiple sections can be open at once.
+
+4. Lighter-weight feedback than a full dialog -- DONE. Toast notifications
+   (pn.state.notifications) alongside the backdrop status line, plus a
+   dedicated red-titlebar error pn.Modal reusing sub_modal's machinery.
+
+5. Window-chrome completeness -- DONE, with one confirmed bug found along
+   the way. Minimize/maximize built on the MAIN dialog's own title bar
+   (3 CSS variants swapped via modal.stylesheets) both work. A second
+   FloatPanel + jsPanel's native click-to-front both confirmed. FloatPanel's
+   OWN native icons: smallify/maximize/close all work; minimize is BROKEN
+   -- the taskbar-like replacement strip it creates doesn't receive clicks
+   on its own buttons in this page (a stacking/hit-test issue, not a
+   broken API -- calling panel.normalize() directly still works). Prefer
+   this app's own custom minimize (plain .visible=False) over FloatPanel's
+   built-in one until that's root-caused.
+
+6. Robustness / concurrency -- DONE. Cooperative scan cancellation
+   (threading.Event, checked once per step). Multi-session isolation
+   re-verified specifically for the threading pattern (two CDP tabs, only
+   one running the scan, the other stayed Idle). Save/Load settings as
+   JSON from buttons inside the open modal (FileDownload + FileInput) --
+   confirmed the native file-picker behaves normally with a Modal's dark
+   overlay on screen.
+
+7. Menu bar -- DONE, deliberately minimal. A MenuButton ("About"/"Exit")
+   in the title bar, demonstrating the pattern without inventing menu-only
+   behaviour -- Save/Load stay as their own visible buttons since a menu
+   item can't trigger a browser file dialog (no user-gesture click to hang
+   it off of).
+
+Open items for a future round, if useful:
+  - Focus trap / Tab order inside an open modal (flagged in item 2, not
+    tested this round).
+  - Root-causing FloatPanel's native minimize-strip click bug (item 5) --
+    or just standardising on this app's own custom minimize instead.
