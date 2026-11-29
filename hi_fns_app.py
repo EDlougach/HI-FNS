@@ -242,8 +242,8 @@ class HIJassApp(ctk.CTk):
             "triangularity": -0.40, "effective_charge": 1.5, "toroidal_field": 1.5,
             "plasma_current_MA": 1.5, "central_density": 1.33e20,
             "n_e_min": 1.0e19, "n_e_max": 1.5e20, "density_peaking": 0.28, "temp_peaking": 0.5,
-            "temp_peaking_i": 1.4, "profile_averaging": False,
-            "deuterium_fraction": 0.2, "tritium_fraction": 0.8, "tauE_e": 0.15, "tauE_i": 0.15,
+            "temp_peaking_i": 1.4, "profile_averaging": True,
+            "deuterium_fraction": 0.2, "tritium_fraction": 0.8, "tauE_e": 0.03, "tauE_i": 0.03,
             "confinement_mode": "Kaye NSTX H-mode",
         },
         "ITER": {
@@ -269,9 +269,9 @@ class HIJassApp(ctk.CTk):
             "triangularity": 0.50, "effective_charge": 2.3, "toroidal_field": 1.7,
             "plasma_current_MA": 0.75, "central_density": 1.0e20,
             "n_e_min": 1.0e19, "n_e_max": 1.0e20, "density_peaking": 0.1, "temp_peaking": 0.75,
-            "temp_peaking_i": 0.75, "profile_averaging": False,
-            "deuterium_fraction": 1.0, "tritium_fraction": 0.0, "tauE_e": 0.01, "tauE_i": 0.01,
-            "confinement_mode": "Kaye NSTX L-mode",
+            "temp_peaking_i": 0.75, "profile_averaging": True,
+            "deuterium_fraction": 1.0, "tritium_fraction": 0.0, "tauE_e": 0.03, "tauE_i": 0.03,
+            "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
         "T-15MD": {
             "major_radius": 1.5, "minor_radius": 0.67, "elongation": 1.8,
@@ -287,7 +287,7 @@ class HIJassApp(ctk.CTk):
             "triangularity": 0.5, "effective_charge": 2.0, "toroidal_field": 1.43,
             "plasma_current_MA": 0.4, "central_density": 7.5e19,
             "n_e_min": 5.0e18, "n_e_max": 1.0e20, "density_peaking": 0.25, "temp_peaking": 0.75,
-            "temp_peaking_i": 1.0, "profile_averaging": False,
+            "temp_peaking_i": 1.0, "profile_averaging": True,
             "deuterium_fraction": 1.0, "tritium_fraction": 0.0, "tauE_e": 0.005, "tauE_i": 0.005,
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
@@ -334,6 +334,16 @@ class HIJassApp(ctk.CTk):
         "TCV": {"beams": [("D", 1.3, 28.0, True), ("D", 1.0, 55.0, False)],
                 "ecrh_MW": 4.5, "icrh_MW": 0.0,
                 "tangency_m": {0: (0.736, 0.0), 1: (0.736, 0.0)}},
+    }
+
+    # Missing model choices are unavailable in the desktop controls.
+    MODEL_PRESETS = {
+        "DANTE": {"cx_loss_fraction": 0.0},
+        "ITER": {"orbit_model": "Large-aspect (q* rho_Li)", "shine_through_model": "Janev"},
+        "JET": {"orbit_model": "ST orbits - pitch-resolved", "shine_through_model": "Janev"},
+        "ST40": {},
+        "T-15MD": {"orbit_model": "Large-aspect (q* rho_Li)", "f_alpha": 0.01},
+        "TCV": {"orbit_model": "ST orbits - pitch-resolved"},
     }
 
     PLASMA_FIELDS = [
@@ -2375,15 +2385,27 @@ class HIJassApp(ctk.CTk):
         if confinement_mode not in CONFINEMENT_MODES:
             confinement_mode = "Fixed tauE (input)"
         self.confinement_var.set(confinement_mode)
-        # Orbit-loss and CX-loss default OFF for every preset (a deliberate
-        # simplification for v1, matching Fixed/Kaye/IPB98 launching without
-        # tuning a device-specific loss-fraction knob first).
-        self.orbit_var.set(False)
-        self._set_entry("models.cx_loss_fraction", 0.0)
+        models = self.MODEL_PRESETS[name]
+        orbit_model = models.get("orbit_model")
+        self.orbit_var.set(orbit_model is not None)
+        if orbit_model is not None:
+            self.orbit_model_var.set(orbit_model)
+        self.cx_model_var.set("Manual fraction")
+        self._set_entry("models.cx_loss_fraction", models.get("cx_loss_fraction", 0.1))
+        self._set_entry("models.cx_n0_over_ne", 1.0e-5)
+        self._set_entry("models.cx_n0_lcfs_over_ne", 0.02)
+        self.rotation_model_var.set("Off")
+        self._set_entry("models.manual_v_phi_m_s", 0.0)
+        self._set_entry("models.tau_phi_over_tauEi", 1.0)
+        self.equip_var.set(True)
+        self.alpha_var.set(True)
+        self._set_entry("models.f_alpha", models.get("f_alpha", 0.0))
+        self.beam_beam_var.set(False)
         major_radius = preset["major_radius"]
 
         heating = self.MACHINE_HEATING_PRESETS.get(name, {})
         tangency_m = heating.get("tangency_m", {})
+        shine_model = models.get("shine_through_model")
         default_beams = [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)]
         for beam_index, (species, power, energy_keV, co_current) in enumerate(
                 heating.get("beams", default_beams)):
@@ -2391,6 +2413,9 @@ class HIJassApp(ctk.CTk):
             self._set_entry(f"beam{beam_index}.power_MW", power)
             self._set_entry(f"beam{beam_index}.beam_energy_keV", energy_keV)
             getattr(self, f"beam_dir_var_{beam_index}").set("co" if co_current else "counter")
+            if shine_model is not None:
+                getattr(self, f"shine_var_{beam_index}").set(shine_model)
+            self._set_entry(f"beam{beam_index}.manual_shine_through_fraction", 0.01)
             # Reset tangent geometry too, so it doesn't carry over a
             # previously-selected, differently-scaled device's beam aiming.
             tangent_R_m, tangent_Z_m = tangency_m.get(beam_index, (major_radius, 0.0))
