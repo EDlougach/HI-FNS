@@ -239,7 +239,7 @@ class HIJassApp(ctk.CTk):
     PLASMA_PRESETS = {
         "DANTE": {
             "major_radius": 0.65, "minor_radius": 0.35, "elongation": 2.2,
-            "triangularity": -0.35, "effective_charge": 2.0, "toroidal_field": 1.5,
+            "triangularity": -0.40, "effective_charge": 2.0, "toroidal_field": 1.5,
             "plasma_current_MA": 1.5, "central_density": 1.0e20,
             "n_e_min": 1.0e19, "n_e_max": 1.5e20, "density_peaking": 0.1, "temp_peaking": 1.0,
             "temp_peaking_i": 1.0, "profile_averaging": False,
@@ -265,8 +265,8 @@ class HIJassApp(ctk.CTk):
             "confinement_mode": "IPB98(y,2) ELMy H-mode",
         },
         "ST40": {
-            "major_radius": 0.45, "minor_radius": 0.30, "elongation": 1.8,
-            "triangularity": 0.4, "effective_charge": 1.5, "toroidal_field": 3.0,
+            "major_radius": 0.50, "minor_radius": 0.29, "elongation": 1.7,
+            "triangularity": 0.50, "effective_charge": 1.5, "toroidal_field": 3.0,
             "plasma_current_MA": 2.0, "central_density": 5.0e19,
             "n_e_min": 1.0e19, "n_e_max": 1.0e20, "density_peaking": 0.1, "temp_peaking": 1.0,
             "temp_peaking_i": 1.0, "profile_averaging": False,
@@ -2358,6 +2358,7 @@ class HIJassApp(ctk.CTk):
             if field in non_entry_keys:
                 continue  # not Plasma text entries -- handled below
             self._set_entry(f"plasma.{field}", value)
+        self._set_entry("plasma.centrepost_radius", -1)
         # Full preset overwrite, same as every other field here: devices
         # without their own "profile_averaging" key turn the checkbox off.
         self.profile_var.set(bool(preset.get("profile_averaging", False)))
