@@ -465,6 +465,7 @@ class HIJassApp(ctk.CTk):
         self.minsize(1100, 720)
 
         self.model = HotJassModel()
+        self.model.plasma.orbit_loss_deposition = "consistent"
         self.mode = "Operating point"
         self.last_result: Result | None = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
