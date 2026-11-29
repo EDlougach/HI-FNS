@@ -572,7 +572,7 @@ class HIJassApp(ctk.CTk):
             section = CollapsibleSection(rail, f"NBI-{beam_index + 1}", expanded=beam_index == 0)
             section.grid(row=row, column=0, sticky="ew", pady=4)
             self._add_entries(section.body, f"beam{beam_index}", [
-                ("Species", "species", beam.species),
+                ("Species (H/D/T)", "species", beam.species),
                 ("P_NB [MW]", "power_MW", beam.power_MW),
                 ("E_b [keV]", "beam_energy_keV", beam.beam_energy_keV),
                 ("Tangent R_t [m]", "tangent_R_m",
@@ -1045,7 +1045,11 @@ class HIJassApp(ctk.CTk):
 
         for beam_index, beam in enumerate(self.model.beams):
             prefix = f"beam{beam_index}"
-            beam.species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
+            species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
+            if species not in ("H", "D", "T"):
+                errors.append(f"NBI-{beam_index + 1} species must be H, D or T")
+            else:
+                beam.species = species
             for field in ("power_MW", "beam_energy_keV", "tangent_R_m", "tangent_Z_m",
                           "manual_shine_through_fraction"):
                 try:
@@ -1954,50 +1958,46 @@ class HIJassApp(ctk.CTk):
         ax_s.set_aspect("equal")
         ax_s.grid(alpha=0.3)
 
-        # P_fus(rho): local D-T + D-D fusion power density, thermal vs beam-plasma
-        # (beam-target). Densities are converted from the OperatingPoint's
-        # volume-balance nD0/nT0 to their on-axis value (pk_n) exactly as
-        # solve.py does internally for the volume-integrated totals -- this
-        # panel just exposes the same local density per rho instead.
+        # Use the solver's local D-T and D-D profiles when available.
         ax_pf = fig.add_subplot(246)
-        pk_n = 1.0 + 2.0 * max(plasma.density_peaking, 0.0) if prof_on else 1.0
-        nD0_axis = op.nD0_m3 * pk_n
-        nT0_axis = op.nT0_m3 * pk_n
-        ne_axis = op.ne0_m3
-        # Shape exponents are 0 (flat) when profile averaging is off, exactly
-        # as in solve.py (sh_n/sh_te/sh_ti), so this panel integrates to the
-        # solver's own totals in both modes.
-        sh_n = plasma.density_peaking if prof_on else 0.0
-        p_te = plasma.temp_peaking if prof_on else 0.0
-        sh_ti = p_ti_show if prof_on else 0.0
-        th_total = (
-            physics.thermal_fusion_power_density_profile(rho, nD0_axis, nT0_axis, ti_c, sh_n, sh_ti)
-            + physics.thermal_dd_power_density_profile(rho, nD0_axis, ti_c, sh_n, sh_ti)
-        )
-        bt_total = np.zeros_like(rho)
-        vol = result.volume_m3
-        for i, beam in enumerate(model.beams):
-            sp = beam.species.upper()
-            eb = beam.beam_energy_keV
-            f_capt = op.f_capture[i] if op.f_capture else 1.0
-            f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-            f_cx = op.f_cx_loss[i] if op.f_cx_loss else plasma.cx_loss_fraction
-            p_use = beam.power_MW * 1e6 * f_capt * (1.0 - f_orb) * (1.0 - f_cx)
-            tau_s0 = physics.thermalization_time(ne_axis, te_c, eb, sp)
-            nb0_axis = p_use * tau_s0 / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
-            target_n = nT0_axis if sp == "D" else nD0_axis
-            bt_total += physics.beam_target_power_density_profile(
-                rho, nb0_axis, target_n, te_c, eb, sp, ne_axis, sh_n, p_te)
-            if sp == "D" and nD0_axis > 0.0:
-                bt_total += physics.beam_target_dd_power_density_profile(
-                    rho, nb0_axis, nD0_axis, te_c, eb, ne_axis, sh_n, p_te)
-        rho_pf = rho
-        if getattr(op, "rho_profile", None):
-            # Solver's own deposition-weighted local profiles (profile-corrected
-            # 0-D on): they integrate exactly to the Dashboard totals.
+        if (len(op.rho_profile) > 1
+                and len(op.rho_profile) == len(op.pf_thermal_profile_wm3) == len(op.pf_beam_profile_wm3)):
             rho_pf = np.asarray(op.rho_profile)
             th_total = np.asarray(op.pf_thermal_profile_wm3)
             bt_total = np.asarray(op.pf_beam_profile_wm3)
+        else:
+            # Reconstruct a local estimate when the solve has no spatial profiles.
+            rho_pf = rho
+            pk_n = 1.0 + 2.0 * max(plasma.density_peaking, 0.0) if prof_on else 1.0
+            nD0_axis = op.nD0_m3 * pk_n
+            nT0_axis = op.nT0_m3 * pk_n
+            ne_axis = op.ne0_m3
+            sh_n = plasma.density_peaking if prof_on else 0.0
+            p_te = plasma.temp_peaking if prof_on else 0.0
+            sh_ti = p_ti_show if prof_on else 0.0
+            th_total = (
+                physics.thermal_fusion_power_density_profile(rho, nD0_axis, nT0_axis, ti_c, sh_n, sh_ti)
+                + physics.thermal_dd_power_density_profile(rho, nD0_axis, ti_c, sh_n, sh_ti)
+            )
+            bt_total = np.zeros_like(rho)
+            vol = result.volume_m3
+            for i, beam in enumerate(model.beams):
+                sp = beam.species.upper()
+                if sp not in ("D", "T"):
+                    continue
+                eb = beam.beam_energy_keV
+                f_capt = op.f_capture[i] if op.f_capture else 1.0
+                f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
+                f_cx = op.f_cx_loss[i] if op.f_cx_loss else plasma.cx_loss_fraction
+                p_use = beam.power_MW * 1e6 * f_capt * (1.0 - f_orb) * (1.0 - f_cx)
+                tau_s0 = physics.thermalization_time(ne_axis, te_c, eb, sp)
+                nb0_axis = p_use * tau_s0 / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
+                target_n = nT0_axis if sp == "D" else nD0_axis
+                bt_total += physics.beam_target_power_density_profile(
+                    rho, nb0_axis, target_n, te_c, eb, sp, ne_axis, sh_n, p_te)
+                if sp == "D" and nD0_axis > 0.0:
+                    bt_total += physics.beam_target_dd_power_density_profile(
+                        rho, nb0_axis, nD0_axis, te_c, eb, ne_axis, sh_n, p_te)
         ax_pf.plot(rho_pf, th_total / 1e3, label="thermal")
         ax_pf.plot(rho_pf, bt_total / 1e3, label="beam-plasma")
         ax_pf.set(title=r"$P_{fus}(\rho)$  (D-T + D-D)",
@@ -2037,27 +2037,38 @@ class HIJassApp(ctk.CTk):
                     ax.set_ylim(-1.0, 1.0)
                     ax.text(0.5, 0.5, "beam-beam fusion off\n(Losses section)", ha="center", va="center",
                             transform=ax.transAxes, fontsize=9, color="0.45")
-            # 4th (otherwise unused) panel of the n_D/n_T/n_b group: the
-            # fast-ion / target-ion density ratio -- n_Target is whichever
-            # thermal D-T species the DOMINANT NBI beam reacts with (n_T for
-            # a D beam, n_D for a T beam), i.e. the species driving the
-            # beam-target fusion yield.
             if len(axes_list) > len(keys) and set(keys) == {"n_D", "n_T", "n_b"}:
-                major_beam = max(self.model.beams, key=lambda b: b.power_MW, default=None)
-                major_species = major_beam.species.upper() if major_beam else "D"
-                target_key = "n_T" if major_species == "D" else "n_D"
-                target = self.scan[target_key]
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    ratio = np.where(target > 0.0, self.scan["n_b"] / np.where(target > 0.0, target, 1.0), np.nan)
                 ax4 = axes_list[len(keys)]
-                finite = np.isfinite(ratio)
-                target_sub = target_key[-1]
-                ax4.plot(density_axis[finite], ratio[finite], marker="o", ms=3, color="tab:purple",
-                         label=fr"$n_{{b0}}/n_{{{target_sub}}}$")
-                ax4.set_title(fr"$n_{{b0}}/n_{{{target_sub}}}$  (fast-ion / target-ion ratio)")
-                ax4.set_xlabel(r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]")
-                ax4.grid(alpha=0.3)
-                ax4.legend()
+                species = {b.species.upper() for b in self.model.beams if b.power_MW > 0.0}
+                target_key = "n_T" if species == {"D"} else "n_D" if species == {"T"} else None
+                reason = None
+                if target_key is None:
+                    if not species:
+                        reason = "No active neutral beams"
+                    elif species == {"H"}:
+                        reason = "Hydrogen beams have no modeled fusion target"
+                    else:
+                        reason = "Fast-ion density by species is unavailable\nfor mixed-beam scans"
+                else:
+                    target = self.scan[target_key]
+                    density = self.scan["n_b"]
+                    valid = np.isfinite(target) & (target > 0.0) & np.isfinite(density)
+                    if np.any(valid):
+                        target_sub = target_key[-1]
+                        ax4.plot(density_axis[valid], density[valid] / target[valid], marker="o", ms=3,
+                                 color="tab:purple", label=fr"$n_{{b0}}/n_{{{target_sub}}}$")
+                        ax4.set_title("Fast-ion / D-T target-ion density ratio")
+                        ax4.set_xlabel(r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]")
+                        ax4.grid(alpha=0.3)
+                        ax4.legend()
+                    else:
+                        reason = "No positive D-T target-ion density in this scan"
+                if reason is not None:
+                    ax4.set_title("Fast-ion / D-T target-ion density ratio")
+                    ax4.text(0.5, 0.5, reason, ha="center", va="center",
+                             transform=ax4.transAxes, fontsize=9, wrap=True)
+                    ax4.set_xticks([])
+                    ax4.set_yticks([])
         else:
             ax = fig.add_subplot(111)
             for key in keys:
@@ -2281,7 +2292,7 @@ class HIJassApp(ctk.CTk):
             lines.append("Beam-beam fusion: ON -- reduced, monoenergetic-population estimate (NBI-1 x NBI-2 only,")
             lines.append("  each at its own average fast-ion energy); NOT a full 2-D slowing-down-spectrum integral.")
             lines.append("  Folded into the D-T/D-D fusion power and neutron-rate totals above and into the")
-            lines.append("  Scan tab's Neutrons group; T-T pairs (no cross-section fit here) contribute nothing.")
+            lines.append("  Scan tab's Neutrons group; H-containing and T-T pairs contribute no modeled fusion.")
         else:
             lines.append("Beam-beam fusion: off")
         lines.append(f"e-i equipartition: {'ON (coupled Te/Ti solve)' if plasma.enable_equipartition else 'off (decoupled Te, Ti)'}")
