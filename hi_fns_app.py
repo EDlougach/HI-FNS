@@ -302,28 +302,28 @@ class HIJassApp(ctk.CTk):
     # ITER each split one species across two real co-current injector
     # boxes; DANTE deliberately uses two different species; TCV's two real
     # beams are deliberately counter-injected relative to each other, sec.
-    # E2). Species is always D or T -- this model has no mass entry for
-    # hydrogen (_BEAM_MASS_NUMBER in hotjass/physics.py).
+    # E2). Keep the T-15MD beams disabled because the desktop fusion
+    # diagnostics assume D or T beams, while HOT-JASS uses H for T-15MD.
     # "tangency_m" maps each zero-based beam index to its HOT-JASS (R, Z)
     # in metres, with DANTE using the PONTE coordinates.
     # JET/TCV/DANTE are cross-checked against the sourced shots in
     # docs/Validation/HI-Jass_validation.md (sec. E); ITER/ST40/T-15MD are
     # not validated anywhere in this repo -- see that section's caveats.
     MACHINE_HEATING_PRESETS = {
-        "DANTE": {"beams": [("D", 10.0, 120.0, True), ("T", 0.1, 180.0, False)],
-                  "ecrh_MW": 2.0, "icrh_MW": 0.0,
+        "DANTE": {"beams": [("D", 10.0, 120.0, True), ("T", 0.0, 180.0, False)],
+                  "ecrh_MW": 2.0, "icrh_MW": 2.5,
                   "tangency_m": {0: (0.65, 0.0), 1: (0.65, 0.0)}},
         "ITER": {"beams": [("D", 16.5, 1000.0, True), ("D", 16.5, 1000.0, True)],
-                 "ecrh_MW": 20.0, "icrh_MW": 20.0,
+                 "ecrh_MW": 10.0, "icrh_MW": 10.0,
                  "tangency_m": {0: (5.3, 0.6), 1: (5.3, -0.6)}},
         "JET": {"beams": [("D", 13.25, 108.0, True), ("D", 13.25, 108.0, True)],
                 "ecrh_MW": 0.0, "icrh_MW": 4.0,
                 "tangency_m": {0: (2.96, 0.0), 1: (2.96, 0.0)}},
-        "ST40": {"beams": [("D", 2.7, 25.0, True), ("D", 0.0, 25.0, True)],
+        "ST40": {"beams": [("D", 1.0, 55.0, True), ("D", 0.8, 24.0, True)],
                  "ecrh_MW": 0.0, "icrh_MW": 0.0,
                  "tangency_m": {0: (0.5, 0.0), 1: (0.5, 0.0)}},
         "T-15MD": {"beams": [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)],
-                   "ecrh_MW": 10.0, "icrh_MW": 0.0,
+                   "ecrh_MW": 5.0, "icrh_MW": 3.0,
                    "tangency_m": {0: (1.2, 0.1), 1: (1.2, -0.1)}},
         # NBI-1: original 2015 beam (Karpushov et al. 2017), co-current.
         # NBI-2: second, high-energy beam, counter-current -- TCV's two real
@@ -2398,6 +2398,10 @@ class HIJassApp(ctk.CTk):
             self._set_entry(f"beam{beam_index}.tangent_Z_m", tangent_Z_m)
         self._set_entry("aux.p_ecrh_MW", heating.get("ecrh_MW", 0.0))
         self._set_entry("aux.p_icrh_MW", heating.get("icrh_MW", 0.0))
+        # All corresponding HOT-JASS presets use these heating fractions.
+        self._set_entry("aux.ecrh_f_e", 1.0)
+        self._set_entry("aux.icrh_f_e", 0.5)
+        self._set_entry("aux.icrh_f_i", 0.5)
 
         self.active_device = name
         self._highlight_active_preset()
