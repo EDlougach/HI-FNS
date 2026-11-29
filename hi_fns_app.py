@@ -1446,7 +1446,7 @@ class HIJassApp(ctk.CTk):
         s, rho, R = ch
         y_out = 0.5 * s[-1]
         Rt = float(beam.tangent_R_m) if beam.tangent_R_m else R0
-        pn = max(plasma.density_peaking, 0.0)
+        pn = max(plasma.density_peaking, 0.0) if plasma.profile_averaging else 0.0
         ne = plasma.central_density * np.maximum(1.0 - rho ** 2, 0.0) ** (2.0 * pn)
         A = physics.beam_mass_number(beam.species.upper())
         model = beam.shine_through_model
@@ -1468,34 +1468,50 @@ class HIJassApp(ctk.CTk):
                     f_capt=float(1.0 - np.exp(-tau[-1])))
 
     def _orbit_cutoff_rho(self, beam, plasma):
-        """Lower rho of the prompt first-orbit-loss zone for this beam
-        (1.0 -> no loss zone). Mirrors the criteria in
-        physics.first_orbit_loss_fraction[_st]: gyro (1 - rho_Li/a),
-        passing drift (co: none, counter: 1 - w_pass/a) and trapped-tip
-        (1 - 0.5 w_ban/a -/+ 0.25 w_pass/a for co/counter)."""
+        """Return the hard cutoff when the active model uses one."""
         if not plasma.enable_orbit_loss or plasma.orbit_model == "st_pphi":
             return None
-        a = plasma.minor_radius
-        sp = beam.species.upper()
-        Ip_MA = plasma.plasma_current / 1e6
-        rho_li = physics.larmor_radius_m(beam.beam_energy_keV, plasma.toroidal_field, sp)
-        co = bool(beam.co_current)
-        if getattr(plasma, "orbit_model", "large_aspect") in ("st_meanshift", "st_pitch"):
-            w = physics.st_orbit_widths(
-                beam.beam_energy_keV, plasma.toroidal_field, Ip_MA, plasma.major_radius,
-                a, plasma.elongation, plasma.triangularity, sp)
-            wp, wb = w["w_pass"] / a, w["w_ban"] / a
-            s = -1.0 if co else 1.0
-            gyro = 1.0 - rho_li / a
-            passing = 1.0 if co else 1.0 - wp
-            trapped = 1.0 - 0.5 * wb - s * 0.25 * wp
-            return float(max(0.0, min(gyro, passing, trapped)))
-        if co:
-            return 1.0
-        dr = physics.passing_orbit_width(
-            beam.beam_energy_keV, plasma.toroidal_field, Ip_MA, plasma.major_radius,
-            a, plasma.elongation, sp)
-        return float(max(0.0, 1.0 - dr / a))
+        if (plasma.orbit_loss_deposition == "consistent"
+                and plasma.orbit_model in ("st_meanshift", "st_pitch")):
+            return None
+        return physics.orbit_cutoff_rho(
+            beam.beam_energy_keV, beam.species.upper(), plasma.toroidal_field,
+            plasma.plasma_current / 1e6, plasma.major_radius, plasma.minor_radius,
+            plasma.elongation, plasma.triangularity, plasma.orbit_model,
+            beam.co_current, plasma.enable_orbit_loss)
+
+    @staticmethod
+    def _deposition_power_bins(op, beam, index, volume_m3, edges):
+        """Integrate solver births into MW per display bin."""
+        if beam.power_MW == 0:
+            return np.zeros(len(edges) - 1)
+        fractions = (op.f_capture, op.f_orbit_loss, op.f_cx_loss)
+        if any(index >= len(values) for values in fractions):
+            return None
+        capture, orbit_loss, cx_loss = (values[index] for values in fractions)
+        expected_mw = beam.power_MW * capture * (1.0 - orbit_loss) * (1.0 - cx_loss)
+        if expected_mw == 0:
+            return np.zeros(len(edges) - 1)
+        if index >= len(op.beam_birth_profiles_m3s):
+            return None
+
+        rho = np.asarray(op.deposition_rho)
+        births = np.asarray(op.beam_birth_profiles_m3s[index])
+        if (rho.size < 2 or births.shape != rho.shape
+                or rho[0] != edges[0] or rho[-1] != edges[-1]
+                or not np.all(np.diff(rho) > 0)
+                or not np.all(np.isfinite(births)) or np.any(births < 0)):
+            return None
+        energy_j = beam.beam_energy_keV * 1e3 * physics.E_CHARGE
+        power_per_rho = births * energy_j * (2.0 * volume_m3 * rho) / 1e6
+        # Insert bin edges into the piecewise-linear integrand before integrating.
+        grid = np.union1d(rho, edges)
+        values = np.interp(grid, rho, power_per_rho)
+        cumulative = np.r_[0.0, np.cumsum(0.5 * (values[1:] + values[:-1]) * np.diff(grid))]
+        power_mw = np.diff(cumulative[np.searchsorted(grid, edges)])
+        if not np.isclose(power_mw.sum(), expected_mw, rtol=1e-6, atol=0.0):
+            return None
+        return power_mw
 
     def _render_deposition(self, result: Result):
         op = result.op
@@ -1590,44 +1606,46 @@ class HIJassApp(ctk.CTk):
                     fontsize=7.5, va="center", ha="right",
                     bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.9))
 
-        # (3) fast-ion birth vs normalised radius -----------------------
+        # (3) confined fast-ion birth power on the solver's flux surfaces
         ax = fig.add_subplot(223)
         edges = np.linspace(0.0, 1.0, 26)
-        ctr = 0.5 * (edges[:-1] + edges[1:])
-        dr = edges[1] - edges[0]
-        smooth = np.array([0.25, 0.5, 0.25])
-        total = np.zeros_like(ctr)
+        widths = np.diff(edges)
+        total = np.zeros_like(widths)
         cutoffs = []
-        for i, (beam, ch) in enumerate(zip(model.beams, chords)):
-            if ch is None:
+        notes = []
+        plotted = 0
+        unavailable = False
+        for i, beam in enumerate(model.beams):
+            power_mw = self._deposition_power_bins(op, beam, i, result.volume_m3, edges)
+            if power_mw is None:
+                notes.append(f"NBI-{i + 1}: spatial profile unavailable")
+                unavailable = True
+                continue
+            if not np.any(power_mw):
+                notes.append(f"NBI-{i + 1}: zero deposited power")
                 continue
             c = colors[i % len(colors)]
-            f_capt = op.f_capture[i] if op.f_capture else ch["f_capt"]
-            f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-            f_cx = op.f_cx_loss[i] if op.f_cx_loss else plasma.cx_loss_fraction
-            w_mw = beam.power_MW * f_capt * (1.0 - f_orb) * (1.0 - f_cx)
-            hist, _ = np.histogram(ch["rho"], bins=edges, weights=ch["birth"] * ch["ds"])
-            if hist.sum() > 0:
-                hist = hist / hist.sum() * w_mw / dr
-            hist = np.convolve(hist, smooth, mode="same")
-            ax.plot(ctr, hist, color=c, lw=1.3, label=f"NBI-{i + 1}")
-            total += hist
+            ax.stairs(power_mw / widths, edges, color=c, lw=1.3, label=f"NBI-{i + 1}")
+            total += power_mw
+            plotted += 1
             rc = self._orbit_cutoff_rho(beam, plasma)
             if rc is not None and rc < 0.999:
                 cutoffs.append(rc)
                 ax.axvline(rc, color=c, ls="--", lw=1.0, alpha=0.75)
-        if nb > 1:
-            ax.plot(ctr, total, color="k", lw=2.0, label="total")
+        if plotted > 1 and not unavailable:
+            ax.stairs(total / widths, edges, color="k", lw=2.0, label="total")
         if cutoffs:
-            rc_min = min(cutoffs)
-            ax.axvspan(rc_min, 1.0, color="0.5", alpha=0.12,
-                       label=r"first-orbit-loss zone ($\rho>\rho_{cut}$)")
-        ax.set_xlabel(r"$\rho = |R-R_0|/a$  (midplane)")
-        ax.set_ylabel(r"deposited power  [MW per unit $\rho$]")
-        ax.set_title("Fast-ion birth vs normalised radius (chord-sampled)", fontsize=10)
+            ax.axvspan(min(cutoffs), 1.0, color="0.5", alpha=0.12,
+                       label=r"hard cutoff ($\rho>\rho_{cut}$)")
+        if notes:
+            ax.text(0.03, 0.97, "\n".join(notes), transform=ax.transAxes, va="top", fontsize=8)
+        ax.set_xlabel(r"normalised flux radius $\rho$")
+        ax.set_ylabel(r"birth power [MW per unit $\rho$]")
+        ax.set_title("Confined fast-ion birth power (after orbit loss and CX)", fontsize=10)
         ax.set_xlim(0.0, 1.0)
         ax.grid(alpha=0.2)
-        ax.legend(fontsize=7)
+        if plotted:
+            ax.legend(fontsize=7, loc="upper right")
 
         # (4) slowing-down distribution --------------------------------
         ax = fig.add_subplot(224)
@@ -1821,6 +1839,13 @@ class HIJassApp(ctk.CTk):
         fig.clear()
         ax_n = fig.add_subplot(241)
         ax_n.plot(rho, density / 1e20, label=r"$n_e$")
+        if not prof_on:
+            ax_n.plot(rho, np.full_like(rho, op.nb0_m3 / 1e20), label=r"$n_b$ (flat)")
+        elif len(op.rho_profile) > 1 and len(op.rho_profile) == len(op.nb_profile_m3):
+            ax_n.plot(op.rho_profile, np.asarray(op.nb_profile_m3) / 1e20, label=r"$n_b$")
+        else:
+            ax_n.text(0.03, 0.97, "Fast-ion density profile unavailable",
+                      transform=ax_n.transAxes, va="top", fontsize=8)
         ax_n.set(title=r"$n_e(\rho)$, $p_n=%.2f$" % plasma.density_peaking,
                  xlabel=r"$\rho$", ylabel=r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]")
         ax_n.grid(alpha=0.3)
