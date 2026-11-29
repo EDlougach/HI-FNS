@@ -54,6 +54,7 @@ ORBIT_MODELS = {
     "Large-aspect (q* rho_Li)": "large_aspect",
     "ST orbits - mean-shift (arbitrary A)": "st_meanshift",
     "ST orbits - pitch-resolved": "st_pitch",
+    "ST orbits - P_phi orbit boundary": "st_pphi",
 }
 CX_MODELS = {
     "Manual fraction": "manual_fraction",
@@ -66,7 +67,9 @@ ROTATION_MODELS = {
     "Manual v_phi": "manual",
     "Momentum balance": "momentum_balance",
 }
-SHINE_LABEL_TO_MODEL = {"Riviere": "riviere", "Janev": "janev_suzuki", "Manual": "manual"}
+SHINE_LABEL_TO_MODEL = {
+    "Riviere": "riviere", "Janev": "janev_suzuki", "Suzuki": "suzuki", "Manual": "manual",
+}
 SHINE_MODEL_TO_LABEL = {v: k for k, v in SHINE_LABEL_TO_MODEL.items()}
 
 # Accessibility: an "Aa" button cycles through these UI-scale presets,
@@ -336,14 +339,15 @@ class HIJassApp(ctk.CTk):
                 "tangency_m": {0: (0.736, 0.0), 1: (0.736, 0.0)}},
     }
 
-    # Missing model choices are unavailable in the desktop controls.
     MODEL_PRESETS = {
-        "DANTE": {"cx_loss_fraction": 0.0},
+        "DANTE": {"orbit_model": "ST orbits - P_phi orbit boundary", "shine_through_model": "Suzuki",
+                  "cx_loss_fraction": 0.0},
         "ITER": {"orbit_model": "Large-aspect (q* rho_Li)", "shine_through_model": "Janev"},
         "JET": {"orbit_model": "ST orbits - pitch-resolved", "shine_through_model": "Janev"},
-        "ST40": {},
-        "T-15MD": {"orbit_model": "Large-aspect (q* rho_Li)", "f_alpha": 0.01},
-        "TCV": {"orbit_model": "ST orbits - pitch-resolved"},
+        "ST40": {"orbit_model": "ST orbits - P_phi orbit boundary", "shine_through_model": "Suzuki"},
+        "T-15MD": {"orbit_model": "Large-aspect (q* rho_Li)", "shine_through_model": "Suzuki",
+                   "f_alpha": 0.01},
+        "TCV": {"orbit_model": "ST orbits - pitch-resolved", "shine_through_model": "Suzuki"},
     }
 
     PLASMA_FIELDS = [
@@ -1177,7 +1181,8 @@ class HIJassApp(ctk.CTk):
 
         plasma = self.model.plasma
         a = plasma.minor_radius
-        st_orbit = getattr(plasma, "orbit_model", "large_aspect") in ("st_meanshift", "st_pitch")
+        orbit_model = plasma.orbit_model
+        st_orbit = orbit_model in ("st_meanshift", "st_pitch")
         cx_mode = getattr(plasma, "cx_model", "manual_fraction")
         orb = {}
         cx = {}
@@ -1185,7 +1190,9 @@ class HIJassApp(ctk.CTk):
             sp = beam.species.upper()
             rho_li = physics.larmor_radius_m(beam.beam_energy_keV, plasma.toroidal_field, sp)
             f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-            if st_orbit:
+            if orbit_model == "st_pphi":
+                orb[f"orb{i + 1}"] = f"P_phi orbit boundary: f_orbit={f_orb:.3f}"
+            elif st_orbit:
                 w = physics.st_orbit_widths(
                     beam.beam_energy_keV, plasma.toroidal_field, plasma.plasma_current / 1e6,
                     plasma.major_radius, a, plasma.elongation, plasma.triangularity, sp)
@@ -1444,9 +1451,11 @@ class HIJassApp(ctk.CTk):
         A = physics.beam_mass_number(beam.species.upper())
         model = beam.shine_through_model
         model = "riviere" if model == "manual" else model
+        # The solver evaluates Suzuki capture at a fixed 10 keV before solving Te.
+        stopping_te = 10.0 if model == "suzuki" else max(Te_keV, 1.0)
         sigma = physics.stopping_cross_section_m2(
             beam.beam_energy_keV / A, model, plasma.central_density * 1e-6,
-            max(Te_keV, 1.0), plasma.effective_charge)
+            stopping_te, plasma.effective_charge, species=beam.species)
         ds = np.gradient(s)
         tau = np.cumsum(ne * sigma * ds)
         tau = tau - tau[0]
@@ -1464,8 +1473,8 @@ class HIJassApp(ctk.CTk):
         physics.first_orbit_loss_fraction[_st]: gyro (1 - rho_Li/a),
         passing drift (co: none, counter: 1 - w_pass/a) and trapped-tip
         (1 - 0.5 w_ban/a -/+ 0.25 w_pass/a for co/counter)."""
-        if not plasma.enable_orbit_loss:
-            return 1.0
+        if not plasma.enable_orbit_loss or plasma.orbit_model == "st_pphi":
+            return None
         a = plasma.minor_radius
         sp = beam.species.upper()
         Ip_MA = plasma.plasma_current / 1e6
@@ -1604,7 +1613,7 @@ class HIJassApp(ctk.CTk):
             ax.plot(ctr, hist, color=c, lw=1.3, label=f"NBI-{i + 1}")
             total += hist
             rc = self._orbit_cutoff_rho(beam, plasma)
-            if rc < 0.999:
+            if rc is not None and rc < 0.999:
                 cutoffs.append(rc)
                 ax.axvline(rc, color=c, ls="--", lw=1.0, alpha=0.75)
         if nb > 1:
@@ -1717,7 +1726,9 @@ class HIJassApp(ctk.CTk):
         if "Riviere" in shine or "Manual" in shine:
             stop.append("riviere")
         if "Janev" in shine:
-            stop += ["janev_suzuki", "suzuki"]
+            stop.append("janev_suzuki")
+        if "Suzuki" in shine:
+            stop.append("suzuki")
         stop.append("stix")
         groups["Beam stopping / deposition"] = stop
 
@@ -1737,7 +1748,7 @@ class HIJassApp(ctk.CTk):
         groups["Confinement model"] = conf
 
         if self.orbit_var.get():
-            if orbit in ("st_meanshift", "st_pitch"):
+            if orbit in ("st_meanshift", "st_pitch", "st_pphi"):
                 groups["First-orbit loss model"] = [
                     "akers_start", "gwb1981", "linliu_miller", "uckan", "goldston_rutherford"]
             else:
@@ -2149,6 +2160,7 @@ class HIJassApp(ctk.CTk):
             "large_aspect": "large-aspect (q* rho_Li, direction-only mean-shift)",
             "st_meanshift": "ST orbits - mean-shift (arbitrary A: q_a, banana + gyro channels)",
             "st_pitch": "ST orbits - pitch-resolved (co/counter/trapped classes)",
+            "st_pphi": "ST orbits - P_phi orbit boundary",
         }.get(orbit_model, orbit_model)
         lines.append(f"First-orbit loss: {'ON' if plasma.enable_orbit_loss else 'off'}  ({dirs})")
         lines.append(f"  orbit model: {orbit_label}")
@@ -2158,7 +2170,9 @@ class HIJassApp(ctk.CTk):
             sp = b.species.upper()
             rho_li = physics.larmor_radius_m(b.beam_energy_keV, plasma.toroidal_field, sp)
             f_orb = op.f_orbit_loss[i] if op.f_orbit_loss else 0.0
-            if st_orbit:
+            if orbit_model == "st_pphi":
+                lines.append(f"  NBI-{i + 1}: solver f_orbit = {f_orb:.3f}")
+            elif st_orbit:
                 w = physics.st_orbit_widths(
                     b.beam_energy_keV, plasma.toroidal_field, plasma.plasma_current / 1e6,
                     plasma.major_radius, a, plasma.elongation, plasma.triangularity, sp)
@@ -2327,7 +2341,7 @@ class HIJassApp(ctk.CTk):
         equip_state = "ON" if p.enable_equipartition else "off"
         alpha_state = f"ON (f_alpha={p.f_alpha:.3g})" if p.alpha_heating else "off"
         orbit_model_short = {"large_aspect": "large-A", "st_meanshift": "ST mean-shift",
-                             "st_pitch": "ST pitch-resolved"}.get(
+                             "st_pitch": "ST pitch-resolved", "st_pphi": "P_phi orbit boundary"}.get(
             getattr(p, "orbit_model", "large_aspect"), getattr(p, "orbit_model", ""))
         orbit_state = f"ON [{orbit_model_short}]" if p.enable_orbit_loss else "off"
         prof_state = ("ON (n_e0 -> <n_e>; <T> + T0 reported)"
@@ -2386,10 +2400,8 @@ class HIJassApp(ctk.CTk):
             confinement_mode = "Fixed tauE (input)"
         self.confinement_var.set(confinement_mode)
         models = self.MODEL_PRESETS[name]
-        orbit_model = models.get("orbit_model")
-        self.orbit_var.set(orbit_model is not None)
-        if orbit_model is not None:
-            self.orbit_model_var.set(orbit_model)
+        self.orbit_model_var.set(models["orbit_model"])
+        self.orbit_var.set(True)
         self.cx_model_var.set("Manual fraction")
         self._set_entry("models.cx_loss_fraction", models.get("cx_loss_fraction", 0.1))
         self._set_entry("models.cx_n0_over_ne", 1.0e-5)
@@ -2405,7 +2417,7 @@ class HIJassApp(ctk.CTk):
 
         heating = self.MACHINE_HEATING_PRESETS.get(name, {})
         tangency_m = heating.get("tangency_m", {})
-        shine_model = models.get("shine_through_model")
+        shine_model = models["shine_through_model"]
         default_beams = [("D", 0.0, 100.0, True), ("D", 0.0, 100.0, True)]
         for beam_index, (species, power, energy_keV, co_current) in enumerate(
                 heating.get("beams", default_beams)):
@@ -2413,8 +2425,7 @@ class HIJassApp(ctk.CTk):
             self._set_entry(f"beam{beam_index}.power_MW", power)
             self._set_entry(f"beam{beam_index}.beam_energy_keV", energy_keV)
             getattr(self, f"beam_dir_var_{beam_index}").set("co" if co_current else "counter")
-            if shine_model is not None:
-                getattr(self, f"shine_var_{beam_index}").set(shine_model)
+            getattr(self, f"shine_var_{beam_index}").set(shine_model)
             self._set_entry(f"beam{beam_index}.manual_shine_through_fraction", 0.01)
             # Reset tangent geometry too, so it doesn't carry over a
             # previously-selected, differently-scaled device's beam aiming.
