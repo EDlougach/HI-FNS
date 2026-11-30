@@ -453,6 +453,7 @@ class HIJassApp(ctk.CTk):
     DASH_ROWS = [
         ("Feasibility", "feasibility"),
         ("tau_E,e / tau_E,i [s]", "tauE"),
+        ("Confinement enhancement", "tauE_enhancement"),
         ("T_e [keV]", "Te"), ("T_i [keV]", "Ti"),
         ("  on-axis T_e0 / T_i0 [keV]", "T0"),
         ("n_e0 [m^-3]", "ne0"), ("n_b0 [m^-3]", "nb0"),
@@ -476,6 +477,7 @@ class HIJassApp(ctk.CTk):
         ("neutron rate [n/s]", "Y_n"), ("Q = P_fus / P_NB", "Q"),
         ("<E_fast> [keV]", "E_fast"), ("beta_t [%]", "beta_t"),
         ("q* (edge safety factor)", "q_star"),
+        ("q0 (assumed, dimensionless)", "q0"),
         ("Toroidal rotation v_phi [km/s] (Mach)", "v_phi"),
         ("<n_e>/n_GW  (Greenwald, at ne_c)", "f_gw"),
         ("Dominant loss", "dominant"),
@@ -647,24 +649,40 @@ class HIJassApp(ctk.CTk):
             ("tauE,e [s]", "tauE_e", self._saved.get("plasma.tauE_e", 0.15)),
             ("tauE,i [s]", "tauE_i", self._saved.get("plasma.tauE_i", 0.15)),
         ], start_row=1)
+        self._add_entries(losses.body, "plasma", [
+            ("Confinement enhancement h", "tauE_enhancement",
+             self.MODEL_PRESETS["defaults"]["plasma"]["tauE_enhancement"]),
+        ], start_row=3)
+        self.confinement_multiplier = ctk.CTkLabel(losses.body, anchor="w", text="")
+        self.confinement_multiplier.grid(row=4, column=0, columnspan=2, padx=8, sticky="w")
+        enhancement_entry = self.entries["plasma.tauE_enhancement"]
+        self._enhancement_text_color = enhancement_entry.cget("text_color")
+        enhancement_entry.cget("textvariable").trace_add("write", self._sync_confinement_enhancement)
+        self.confinement_var.trace_add("write", self._sync_confinement_enhancement)
+        self._sync_confinement_enhancement()
         self.orbit_var = ctk.BooleanVar(value=self._saved.get("_orbit_loss", True))
         ctk.CTkCheckBox(
             losses.body, text="First-orbit loss (direction set per NBI)", variable=self.orbit_var,
-        ).grid(row=3, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=5, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         ctk.CTkLabel(losses.body, text="Orbit model", anchor="w").grid(
-            row=4, column=0, padx=8, pady=4, sticky="w")
+            row=6, column=0, padx=8, pady=4, sticky="w")
         self.orbit_model_var = ctk.StringVar(
             value=self._saved.get("_orbit_model", "ST orbits - pitch-resolved"))
         ctk.CTkOptionMenu(
             losses.body, values=list(ORBIT_MODELS), variable=self.orbit_model_var,
-        ).grid(row=4, column=1, padx=8, pady=4, sticky="ew")
+        ).grid(row=6, column=1, padx=8, pady=4, sticky="ew")
+        self._add_entries(losses.body, "plasma", [
+            ("q0 (assumed, dimensionless)", "q0", self.MODEL_PRESETS["defaults"]["plasma"]["q0"]),
+        ], start_row=7)
+        ctk.CTkLabel(losses.body, text="Assumed input to orbit and current models", anchor="w").grid(
+            row=8, column=0, columnspan=2, padx=8, sticky="w")
         ctk.CTkLabel(losses.body, text="CX-loss model", anchor="w").grid(
-            row=5, column=0, padx=8, pady=4, sticky="w")
+            row=9, column=0, padx=8, pady=4, sticky="w")
         self.cx_model_var = ctk.StringVar(
             value=self._saved.get("_cx_model", "Manual fraction"))
         ctk.CTkOptionMenu(
             losses.body, values=list(CX_MODELS), variable=self.cx_model_var,
-        ).grid(row=5, column=1, padx=8, pady=4, sticky="ew")
+        ).grid(row=9, column=1, padx=8, pady=4, sticky="ew")
         self._add_entries(losses.body, "models", [
             ("CX loss fraction (0-1)", "cx_loss_fraction",
              self._saved.get("models.cx_loss_fraction", 0.1)),
@@ -672,24 +690,24 @@ class HIJassApp(ctk.CTk):
              self._saved.get("models.cx_n0_over_ne", 1.0e-5)),
             ("CX: n0_LCFS/ne (penetration)", "cx_n0_lcfs_over_ne",
              self._saved.get("models.cx_n0_lcfs_over_ne", 0.02)),
-        ], start_row=6)
+        ], start_row=10)
         ctk.CTkLabel(losses.body, text="Rotation model", anchor="w").grid(
-            row=9, column=0, padx=8, pady=4, sticky="w")
+            row=13, column=0, padx=8, pady=4, sticky="w")
         self.rotation_model_var = ctk.StringVar(
             value=self._saved.get("_rotation_model", "Off"))
         ctk.CTkOptionMenu(
             losses.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
-        ).grid(row=9, column=1, padx=8, pady=4, sticky="ew")
+        ).grid(row=13, column=1, padx=8, pady=4, sticky="ew")
         self._add_entries(losses.body, "models", [
             ("v_phi manual [m/s] (+=co)", "manual_v_phi_m_s",
              self._saved.get("models.manual_v_phi_m_s", 0.0)),
             ("tau_phi / tauE,i (mom. balance)", "tau_phi_over_tauEi",
              self._saved.get("models.tau_phi_over_tauEi", 1.0)),
-        ], start_row=10)
+        ], start_row=14)
         self.beam_beam_var = ctk.BooleanVar(value=self._saved.get("_beam_beam", False))
         ctk.CTkCheckBox(
             losses.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
-        ).grid(row=12, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=16, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -731,6 +749,18 @@ class HIJassApp(ctk.CTk):
             if not hasattr(self, "_entry_border_default"):
                 self._entry_border_default = entry.cget("border_color")
             var.trace_add("write", lambda *_a, k=key: self._mark_dirty(k))
+
+    def _sync_confinement_enhancement(self, *_):
+        entry = self.entries["plasma.tauE_enhancement"]
+        fixed = CONFINEMENT_MODES[self.confinement_var.get()] == ("fixed", "fixed")
+        entry.configure(text_color=("gray42", "gray58") if fixed else self._enhancement_text_color)
+        try:
+            h = float(entry.get())
+        except ValueError:
+            h = float("nan")
+        multiplier = f"{1.0 + h:.4g}" if -0.5 <= h <= 1.5 else "—"
+        suffix = " (inactive with fixed confinement)" if fixed else ""
+        self.confinement_multiplier.configure(text=f"H = 1 + h = {multiplier}{suffix}")
 
     # --------------------------------------------------------------- results
     def _build_results(self):
@@ -1012,6 +1042,19 @@ class HIJassApp(ctk.CTk):
                 setattr(plasma, field, float(self.entries[f"plasma.{field}"].get()))
             except ValueError:
                 errors.append(label)
+
+        for label, field, low, high in (
+            ("Confinement enhancement h", "tauE_enhancement", -0.5, 1.5),
+            ("Assumed q0", "q0", 0.3, 20.0),
+        ):
+            try:
+                value = float(self.entries[f"plasma.{field}"].get())
+            except ValueError:
+                value = float("nan")
+            if not np.isfinite(value) or not low <= value <= high:
+                errors.append(f"{label} must be finite and between {low:g} and {high:g}")
+            else:
+                setattr(plasma, field, value)
 
         ee_mode, ei_mode = CONFINEMENT_MODES[self.confinement_var.get()]
         plasma.tau_Ee_mode, plasma.tau_Ei_mode = ee_mode, ei_mode
@@ -1372,6 +1415,7 @@ class HIJassApp(ctk.CTk):
             "tauE": f"{self._fmt(op.tau_E_s)} / {self._fmt(op.tau_Ei_s)}"
                     + ("  (input)" if (plasma.tau_Ee_mode, plasma.tau_Ei_mode) == ("fixed", "fixed")
                        else f"  ({confinement})"),
+            "tauE_enhancement": self._confinement_enhancement_label(plasma),
             "Te": self._fmt(op.Te_keV) + ("  (<T>)" if prof_on else ""),
             "Ti": self._fmt(op.Ti_keV) + ("  (<T>)" if prof_on else ""),
             "T0": (f"{self._fmt(te0)} / {self._fmt(ti0)}" if prof_on
@@ -1401,6 +1445,7 @@ class HIJassApp(ctk.CTk):
             "E_fast": self._fmt(op.avg_fast_energy_keV),
             "beta_t": self._fmt(op.beta_t, scale=100.0),
             "q_star": q_star_label,
+            "q0": self._fmt(plasma.q0, "{:.4g}"),
             "v_phi": v_phi_label,
             "orb1": orb["orb1"], "orb2": orb["orb2"],
             "f_gw": f"{f_gw:.3f}   (<n_e>={n_line:.2e}, n_GW={n_gw:.2e} m^-3)",
@@ -2358,6 +2403,13 @@ class HIJassApp(ctk.CTk):
                     " / ".join(modes))
 
     @staticmethod
+    def _confinement_enhancement_label(plasma):
+        h = plasma.tauE_enhancement
+        inactive = " (inactive with fixed confinement)" if (
+            plasma.tau_Ee_mode == plasma.tau_Ei_mode == "fixed") else ""
+        return f"h = {h:.4g}, H = {1.0 + h:.4g}{inactive}"
+
+    @staticmethod
     def _greenwald(p, n_e0: float | None = None):
         """(<n_e>_line, n_GW, <n_e>/n_GW) in m^-3, for on-axis density n_e0
         (default: central_density).  <n_e> = n_e0 * L, L = line-average of the
@@ -2384,6 +2436,8 @@ class HIJassApp(ctk.CTk):
                      f"  n_GW = Ip/(pi a^2) = {n_gw:.3e} m^-3,  <n_e>/n_GW = {f_gw:.3f}"
                      + ("   ! above the Greenwald limit" if f_gw > 1.0 else ""))
         lines.append(f"Confinement model: {self._confinement_label(plasma)}")
+        lines.append(f"  {self._confinement_enhancement_label(plasma)}. Scaling uses tauE = H x tauE_scaling.")
+        lines.append(f"Assumed q0 = {plasma.q0:.4g} (dimensionless), prescribed for orbit and current evaluation.")
         lines.append(f"  tau_Ee_mode = {plasma.tau_Ee_mode}, tau_Ei_mode = {plasma.tau_Ei_mode}")
         if plasma.tau_Ee_mode == "fixed":
             lines.append(f"  fixed tauE,e = {plasma.tauE_e:.4g} s")
@@ -2616,6 +2670,7 @@ class HIJassApp(ctk.CTk):
             f"[{f_gw_lo:.2f} .. {f_gw_hi:.2f}] across the scan\n"
             f"H/D/T={p.hydrogen_fraction:.3g}/{p.deuterium_fraction:.3g}/{p.tritium_fraction:.3g}    "
             f"conf={self._confinement_label(p)}\n"
+            f"{self._confinement_enhancement_label(p)}    assumed q0={p.q0:.4g}\n"
             f"tauE,e used = {tau_e_str}    tauE,i used = {tau_i_str}\n"
             f"e-i equipartition={equip_state}    alpha self-heating={alpha_state}    "
             f"first-orbit loss={orbit_state}    CX model={CX_MODELS_INV.get(p.cx_model, p.cx_model)}"
@@ -2656,6 +2711,9 @@ class HIJassApp(ctk.CTk):
             confinement_mode = "Fixed tauE (input)"
         self.confinement_var.set(confinement_mode)
         models = self.MODEL_PRESETS[name]
+        defaults = self.MODEL_PRESETS["defaults"]["plasma"]
+        for field in ("tauE_enhancement", "q0"):
+            self._set_entry(f"plasma.{field}", defaults[field])
         self.orbit_model_var.set(models["orbit_model"])
         self.orbit_var.set(True)
         self.cx_model_var.set("Manual fraction")
@@ -2789,6 +2847,10 @@ class HIJassApp(ctk.CTk):
 
         if "hydrogen_fraction" not in plasma_dict:
             set_entry("plasma.hydrogen_fraction", 0.0)
+        defaults = self.MODEL_PRESETS["defaults"]["plasma"]
+        for field in ("tauE_enhancement", "q0"):
+            if field not in plasma_dict:
+                set_entry(f"plasma.{field}", defaults[field])
         for field, value in plasma_dict.items():
             if field == "plasma_current":
                 set_entry("plasma.plasma_current_MA", value / 1.0e6)
