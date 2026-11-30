@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""Exercise the HI-FNS rail, solved diagnostics and persistence in real Tk.
+
+From the checkout run, for example:
+    xvfb-run -a -s '-screen 0 1920x1080x24' python -m benchmarks.release_acceptance
+"""
+import argparse
+from copy import deepcopy
+from dataclasses import asdict
+import json
+import logging
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+import numpy as np
+from PIL import ImageGrab
+
+import hi_fns_app as gui
+from benchmarks import preset_scan
+from hotjass import physics
+
+DIMENSIONS = ((1360, 880), (1920, 1080))
+OP_TABS = ("Dashboard", "Deposition", "Power flow", "Profiles", "Current",
+           "Fusion", "Assumptions", "References")
+SCAN_TABS = ("Scan", "Summary")
+DRAFT_GEOMETRY = {
+    "plasma.major_radius": 1.2, "plasma.minor_radius": .35,
+    "plasma.elongation": 1.5, "plasma.toroidal_field": -2, "plasma.plasma_current_MA": -.7,
+    "plasma.central_density": 8e19, "plasma.n_e_min": 7.5e19, "plasma.n_e_max": 8.5e19,
+    "plasma.tauE_e": .08, "plasma.tauE_i": .08, "aux.p_ecrh_MW": .4, "aux.ecrh_f_e": .6,
+}
+
+
+def model_state(model):
+    return asdict(model.plasma), list(map(asdict, model.beams))
+
+
+def read_json(path):
+    def invalid_constant(constant):
+        raise AssertionError(f"Non-standard JSON constant: {constant}")
+
+    return json.loads(path.read_text(encoding="utf-8"), parse_constant=invalid_constant)
+
+
+class Acceptance:
+    def __init__(self, work, screenshots, *, short_scan=False):
+        self.work = work
+        self.screenshots = screenshots
+        self.settings = work / "settings.json"
+        gui.SETTINGS_PATH = self.settings
+        self.app = gui.HIJassApp()
+        self.callbacks = []
+        self.dialog_warnings = []
+        self.aspect_warnings = []
+        self.app.report_callback_exception = lambda *args: self.callbacks.append(args)
+        gui.messagebox.showwarning = lambda *args, **kwargs: self.dialog_warnings.append(args)
+        self.current_calls = []
+        current = gui.HotJassModel.current_drive
+
+        def track_current(model, op=None):
+            self.current_calls.append(op)
+            return current(model, op)
+
+        gui.HotJassModel.current_drive = track_current
+        if short_scan:
+            scan = gui.HotJassModel.density_scan
+
+            def short_density_scan(model, n_e=None):
+                if n_e is None:
+                    n_e = np.linspace(model.plasma.n_e_min, model.plasma.n_e_max, 5)
+                return scan(model, n_e)
+
+            gui.HotJassModel.density_scan = short_density_scan
+
+        class AspectLog(logging.Handler):
+            def emit(handler, record):
+                if "Ignoring fixed" in record.getMessage():
+                    self.aspect_warnings.append(record.getMessage())
+
+        logging.getLogger("matplotlib").addHandler(AspectLog())
+        self.pump()
+
+    def pump(self):
+        self.app.update()
+        assert not self.callbacks, self.callbacks
+        assert not self.aspect_warnings, self.aspect_warnings
+
+    def solved(self, previous=None):
+        deadline = time.monotonic() + 180
+        while self.app._running or self.app.last_result is previous:
+            self.pump()
+            assert not self.app.status.cget("text").startswith("Error"), self.assumptions()
+            assert time.monotonic() < deadline, self.app.status.cget("text")
+            time.sleep(.015)
+        return self.app.last_result
+
+    def edit(self, values):
+        for key, value in values.items():
+            self.app._set_entry(key, value)
+
+    def effective(self):
+        model = gui.HotJassModel()
+        errors = self.app._apply_inputs(model)
+        assert not errors, errors
+        return model
+
+    def dialog(self, method, chooser, path):
+        with patch.object(gui.filedialog, chooser, return_value=str(path)):
+            method()
+
+    def assumptions(self):
+        return self.app.assump_box.get("1.0", "end")
+
+    def tab(self, name):
+        app = self.app
+        mode, tabs = ("Scan", app.tv_scan) if name in SCAN_TABS else ("Operating point", app.tv_op)
+        app.mode_toggle._buttons_dict[mode].invoke()
+        tabs._segmented_button._buttons_dict[name].invoke()
+        self.pump()
+        assert tabs.get() == name
+        return tabs.tab(name)
+
+    def invalid(self, expected):
+        before = self.app.last_result
+        assert self.app._run() is False
+        message = self.app.status.cget("text")
+        assert message.startswith("Invalid:") and expected in message, message
+        assert self.app.last_result is before and not self.app._running
+
+    def capture(self, label):
+        if self.screenshots is not None:
+            app = self.app
+            x, y = app.winfo_rootx(), app.winfo_rooty()
+            w, h = app.winfo_width(), app.winfo_height()
+            ImageGrab.grab((x, y, x + w, y + h)).save(self.screenshots / f"{label}-{w}x{h}.png")
+
+    def close(self):
+        self.pump()
+        # Invoke the command registered for an actual window-manager close.
+        self.app.tk.call(self.app.protocol("WM_DELETE_WINDOW"))
+
+
+def presets(test):
+    app = test.app
+    previous = None
+    for name, _ in preset_scan.MACHINES:
+        test.edit(dict.fromkeys(app.entries, "999"))
+        for var, value in (
+            (app.confinement_var, "Fixed tauE (input)"),
+            (app.orbit_model_var, "ST orbits - mean-shift (arbitrary A)"),
+            (app.cx_model_var, "Penetration (n0_LCFS/ne)"),
+            (app.rotation_model_var, "Momentum balance"),
+            (app.orbit_var, False), (app.profile_var, False),
+            (app.alpha_var, False), (app.equip_var, False),
+            (app.beam_beam_var, True), (app.cm_energy_var, True),
+            (app.shine_var_0, "Manual"), (app.shine_var_1, "Manual"),
+            (app.beam_dir_var_0, "counter"), (app.beam_dir_var_1, "counter"),
+        ):
+            var.set(value)
+        old_model = model_state(previous.model) if previous else None
+        app.preset_buttons[name].invoke()
+        result = test.solved(previous)
+        baseline = preset_scan.desktop_model(preset_scan.ROOT / "hi_fns_app.py", name)
+        assert result.device == name and result.op.feasible, (name, result.op.infeasible_reason)
+        assert model_state(result.model) == model_state(baseline)
+        assert model_state(test.effective()) == model_state(baseline)
+        if previous:
+            assert model_state(previous.model) == old_model
+        assert app._current_cache is None and not test.current_calls
+        print(f"{name}: stateful preset reset and real Run passed", flush=True)
+        previous = result
+
+
+def power_and_current(test, result):
+    app = test.app
+    op, model = result.op, result.model
+    useful = op.P_delayed_loss_w + op.P_e_w + op.P_i_w
+    injected_error = abs(op.P_NB_total_w - (op.P_shine_w + op.P_orbit_loss_w + op.P_cx_loss_w + useful))
+    birth_error = abs(op.P_useful_w - useful)
+    assert op.P_delayed_loss_w > 0.0 and max(injected_error, birth_error) < 1e-6
+    edges = np.linspace(0, 1, 26)
+    totals = np.zeros(len(model.beams))
+    for j, (line, beam) in enumerate(model.beam_components()):
+        totals[line] += app._deposition_power_bins(op, beam, j, result.volume_m3, edges).sum()
+    np.testing.assert_allclose(totals, [row[-2] for row in app._beamline_power_stages(result)],
+                               rtol=1e-12, atol=1e-11)
+    radial_error = abs(totals.sum() * 1e6 - op.P_useful_w)
+    assert radial_error < 1e-6
+    for beam in model.beams:
+        offsets = physics.beam_ray_bundle(beam.beam_width_m, beam.beam_height_m, model.plasma.minor_radius)
+        assert abs(sum(offsets[-1]) - 1) < 1e-14 and len(offsets[-1]) > 1
+
+    current = app._current_cache[1]
+    direct = model.current_drive(op)
+    assert asdict(current) == asdict(direct)
+    closure = abs(current.I_p_A - current.I_nb_A - current.I_bs_A - current.I_ind_A)
+    assert closure < 1e-8
+    line_i, line_j, efficiency = app._current_by_beamline(model, current)
+    np.testing.assert_allclose(line_j.sum(axis=0), current.j_nb)
+    np.testing.assert_allclose(line_i.sum(), current.I_nb_A)
+    area = result.volume_m3 / (2 * np.pi * model.plasma.major_radius)
+    for i, beam in enumerate(model.beams):
+        integrated = area * physics.profile_volume_average(line_j[i], np.asarray(current.rho))
+        np.testing.assert_allclose(integrated, line_i[i], rtol=1e-12, atol=1e-8)
+        expected = line_i[i] * model.plasma.major_radius * current.n_line_m3 / (1e26 * beam.power_MW)
+        np.testing.assert_allclose(efficiency[i], expected, rtol=1e-12, atol=1e-12)
+    print(f"Power closure {injected_error:.3g} W, birth closure {birth_error:.3g} W, "
+          f"radial birth error {radial_error:.3g} W, current closure {closure:.3g} A", flush=True)
+
+
+def selector(parent, options):
+    for child in parent.winfo_children():
+        if isinstance(child, gui.ctk.CTkSegmentedButton) and tuple(child.cget("values")) == options:
+            return child
+        found = selector(child, options)
+        if found is not None:
+            return found
+    return None
+
+
+def equal_scales(axes):
+    for ax in axes:
+        origin, corner = ax.transData.transform([[0, 0], [1, 1]])
+        assert ax.get_adjustable() == "box"
+        assert np.isclose(abs(corner[0] - origin[0]), abs(corner[1] - origin[1]), rtol=1e-12)
+
+
+def check_layout(test):
+    app = test.app
+    sections = {s._title: s for s in app.rail.winfo_children() if isinstance(s, gui.CollapsibleSection)}
+    for width, height in DIMENSIONS:
+        app.geometry(f"{width}x{height}+0+0")
+        for beam in ("NBI-1", "NBI-2"):
+            for name, section in sections.items():
+                if section._expanded != (name == beam):
+                    section.toggle()
+            test.pump()
+            body = sections[beam].body
+            choices = selector(body, tuple(gui.SHINE_LABEL_TO_MODEL))
+            for button in choices._buttons_dict.values():
+                assert button.winfo_width() >= button._text_label.winfo_reqwidth() + 4
+            for row in range(body.grid_size()[1]):
+                widgets = sorted(body.grid_slaves(row=row), key=lambda w: w.winfo_x())
+                if len(widgets) == 2:
+                    left, right = widgets
+                    assert left.winfo_x() + left.winfo_width() <= right.winfo_x(), (beam, row)
+        app.rail._parent_canvas.yview_moveto(0)
+        dep = test.tab("Deposition")
+        views = selector(dep, ("Deposition", "Beam geometry"))
+        views._buttons_dict["Beam geometry"].invoke()
+        test.pump()
+        assert (app.winfo_width(), app.winfo_height()) == (width, height)
+        equal_scales(app.dep_fig.axes)
+        top, poloidal = app.dep_fig.axes
+        assert len(poloidal.collections) >= 4 and len(top.patches) >= 3
+        assert all("tilt" in entry.get_text() for entry in poloidal.get_legend().get_texts())
+        test.capture("beam-geometry")
+        views._buttons_dict["Deposition"].invoke()
+        test.pump()
+        assert "beam axis, full energy" in app.dep_fig.axes[1].get_title()
+
+        flow = test.tab("Power flow")
+        options = ("all", "waterfall", "sankey", "pie")
+        for view in options:
+            selector(flow, options)._buttons_dict[view].invoke()
+            test.pump()
+            assert len(app.pf_fig.axes) == (3 if view == "all" else 1)
+            assert all("unavailable" not in text.get_text().lower() for ax in app.pf_fig.axes for text in ax.texts)
+            if view == "all":
+                test.capture("power-flow")
+        for name in (*OP_TABS, *SCAN_TABS):
+            test.tab(name)
+            assert app.result_input_notice.winfo_ismapped()
+            if name in ("Current", "Profiles", "Summary"):
+                test.capture(name.lower())
+        print(f"{width} × {height}: ten tabs, beam controls, equal geometry scales and four Power Flow views passed",
+              flush=True)
+
+
+def workflow(test):
+    app = test.app
+    assert app.active_device == "NEW MACHINE" and not app._running and app.last_result is None
+    test.invalid("R0 [m] is required")
+    draft_path = test.work / "draft.json"
+    test.dialog(app._save_config, "asksaveasfilename", draft_path)
+    assert read_json(draft_path)["inputs"]["plasma"]["major_radius"] is None
+    test.dialog(app._load_config, "askopenfilename", draft_path)
+    assert not app._running and app.last_result is None
+
+    test.edit(DRAFT_GEOMETRY | {
+        "plasma.tauE_enhancement": .1, "plasma.q0": .83, "plasma.delayed_loss_factor": .5,
+        "plasma.density_peaking": .1, "plasma.temp_peaking": .4, "plasma.temp_peaking_i": -2,
+        "plasma.deuterium_fraction": .1, "plasma.tritium_fraction": .4,
+        "plasma.tauE_e": "", "plasma.tauE_i": "",
+        "models.cx_n0_over_ne": -.1, "models.tau_phi_over_tauEi": "",
+        "beam0.species": "D", "beam0.power_MW": .45, "beam0.beam_energy_keV": 65,
+        "beam0.frac_full": 60, "beam0.frac_half": 30, "beam0.frac_third": 10.005,
+        "beam0.tangent_R_m": 1.15, "beam0.beam_width_m": .06,
+        "beam0.beam_height_m": .08, "beam0.vertical_angle_deg": 6,
+        "beam1.species": "T", "beam1.power_MW": .25, "beam1.beam_energy_keV": 80,
+        "beam1.tangent_R_m": 1.1, "beam1.tangent_Z_m": .03,
+        "beam1.beam_width_m": .08, "beam1.beam_height_m": .1, "beam1.vertical_angle_deg": -5,
+    })
+    app.machine_name_var.set("Release D/T check")
+    app.confinement_var.set("IPB98(y,2) ELMy H-mode")
+    app.orbit_model_var.set("ST orbits - pitch-resolved")
+    app.cm_energy_var.set(True)
+    app.shine_var_0.set("Suzuki")
+    app.shine_var_1.set("Janev")
+    app.beam_dir_var_1.set("counter")
+    assert app.entries["plasma.tauE_e"].cget("text_color") != app._entry_text_color
+
+    test.tab("Scan")
+    for key, invalid, expected in (
+        ("plasma.q0", "NaN", "Assumed q0"),
+        ("plasma.n_e_max", 7.5e19, "Scan n_e max"),
+        ("beam0.power_MW", -1, "NBI-1 power"),
+        ("beam0.frac_third", 10.02, "energy shares must sum"),
+        ("aux.ecrh_f_e", 1.2, "ECRH electron fraction"),
+        ("beam1.vertical_angle_deg", "inf", "NBI-2 vertical tilt"),
+    ):
+        old = app.entries[key].get()
+        test.edit({key: invalid})
+        test.invalid(expected)
+        test.edit({key: old})
+    app.cx_model_var.set("Manual n0/ne")
+    test.invalid("CX n0/ne (manual)")
+    app.cx_model_var.set("Manual fraction")
+    test.edit({"aux.p_icrh_MW": .2, "aux.icrh_f_e": .8, "aux.icrh_f_i": .5})
+    test.invalid("ICRH electron and ion fractions")
+    test.edit({"aux.p_icrh_MW": "", "aux.icrh_f_e": "", "aux.icrh_f_i": ""})
+
+    expected = test.effective()
+    p, b = expected.plasma, expected.beams
+    assert (p.bt_sign, p.ip_sign, p.toroidal_field, p.plasma_current) == (-1., -1., 2., 700_000.)
+    assert (p.hydrogen_fraction, p.deuterium_fraction, p.tritium_fraction) == (0., .2, .8)
+    assert (p.tauE_enhancement, p.q0, p.delayed_loss_factor, p.cm_energy_correction) == (.1, .83, .5, True)
+    assert (b[0].species, b[1].species, b[0].co_current, b[1].co_current) == ("D", "T", True, False)
+    assert (b[0].beam_width_m, b[1].beam_height_m, b[1].vertical_angle_deg) == (.06, .1, -5.)
+    shares = [beam.power_MW / b[0].power_MW for line, beam in expected.beam_components() if line == 0]
+    np.testing.assert_allclose(shares, np.array([60., 30., 10.005]) / 100.005, rtol=1e-14)
+    config_path = test.work / "machine.json"
+    test.dialog(app._save_config, "asksaveasfilename", config_path)
+    config = read_json(config_path)
+    assert config["inputs"]["models"]["cx_n0_over_ne"] == -.1
+    assert config["inputs"]["plasma"]["deuterium_fraction"] == .1
+    app.new_machine_btn.invoke()
+    test.dialog(app._load_config, "askopenfilename", config_path)
+    assert app._config_document() == config and model_state(test.effective()) == model_state(expected)
+    assert not app._running
+    test.tab("Dashboard")
+    assert app._run()
+    first = test.solved()
+    assert first.op.feasible and model_state(first.model) == model_state(expected)
+    assert first.op.Ti0_keV <= 100 and np.isfinite(first.op.pf_total_w)
+    assert not test.current_calls and app._current_cache is None
+    test.tab("Current")
+    assert test.current_calls == [first.op] and app._current_cache[0] is first
+    power_and_current(test, first)
+    current_cache = app._current_cache
+    assert "Effective normalized thermal H/D/T fractions: 0 / 0.2 / 0.8" in test.assumptions()
+    assert "Effective shares: 59.997% at 65 keV" in app._summary_parameters(first)
+
+    bad = deepcopy(config)
+    bad["inputs"]["plasma"].update(major_radius=None, q0=21)
+    invalid_path = test.work / "invalid.json"
+    invalid_path.write_text(json.dumps(bad), encoding="utf-8")
+    before = app._input_state()
+    test.dialog(app._load_config, "askopenfilename", invalid_path)
+    assert "Assumed q0" in app.status.cget("text")
+    assert app._input_state() == before and app.last_result is first
+    app.machine_name_var.set("Older result check")
+    test.edit({"plasma.toroidal_field": 2.3})
+    check_layout(test)
+    assert app.last_result is first and app._current_cache is current_cache
+    record_path = test.work / "record.json"
+    test.dialog(app._export_json, "asksaveasfilename", record_path)
+    record = read_json(record_path)
+    assert record["device"] == first.device and record["mode"] == "Operating point"
+    assert record["plasma"]["bt_sign"] == -1 and record["plasma"]["toroidal_field"] == 2
+    test.dialog(app._load_config, "askopenfilename", config_path)
+    assert app.last_result is first and app._current_cache is current_cache and not app._running
+    print("New machine, validation, exact config round trip, stale snapshots and lazy diagnostics passed", flush=True)
+
+
+def records_and_recovery(test):
+    app = test.app
+    record_path = test.work / "record.json"
+    test.tab("Current")
+    test.dialog(app._import_json, "askopenfilename", record_path)
+    modern = test.solved()
+    assert modern.op.feasible and app._current_cache[0] is modern
+    config_path = test.work / "machine.json"
+    test.dialog(app._load_config, "askopenfilename", config_path)
+    assert model_state(modern.model) == model_state(test.effective())
+
+    record = read_json(record_path)
+    for field in ("ip_sign", "bt_sign", "tauE_enhancement", "q0", "delayed_loss_factor", "cm_energy_correction"):
+        record["plasma"].pop(field)
+    for beam in record["beams"]:
+        for field in ("beam_width_m", "beam_height_m", "vertical_angle_deg", "energy_fractions"):
+            beam.pop(field)
+    legacy_path = test.work / "legacy.json"
+    legacy_path.write_text(json.dumps(record), encoding="utf-8")
+    test.dialog(app._import_json, "askopenfilename", legacy_path)
+    legacy = test.solved(modern)
+    p = legacy.model.plasma
+    assert app._current_cache[0] is legacy and legacy.op.feasible
+    assert (p.bt_sign, p.ip_sign, p.q0, p.delayed_loss_factor, p.tauE_enhancement) == (1., 1., 1., 0., 0.)
+    assert not p.cm_energy_correction
+    assert all(b.beam_width_m == b.beam_height_m == b.vertical_angle_deg == 0 for b in legacy.model.beams)
+
+    test.dialog(app._load_config, "askopenfilename", config_path)
+    test.edit({"plasma.central_density": 1e16, "beam0.power_MW": 100, "beam0.manual_shine_through_fraction": 0})
+    app.shine_var_0.set("Manual")
+    app.orbit_var.set(False)
+    test.tab("Scan")
+    assert app._run()
+    bad = test.solved(legacy)
+    assert bad.mode == "Scan" and not bad.op.feasible and test.dialog_warnings
+    assert "feasible: False" in test.assumptions() and app.dash_values["Pf_tot"].cget("text") == "N/A"
+    test.tab("Current")
+    assert app._current_cache == (bad, None)
+    test.dialog(app._load_config, "askopenfilename", config_path)
+    test.tab("Scan")
+    assert app._run()
+    recovered = test.solved(bad)
+    assert recovered.op.feasible and recovered.mode == "Scan" and app._last_infeasible_key is None
+    assert app._current_cache is None and not app.result_input_notice.winfo_manager()
+    test.tab("Current")
+    assert app._current_cache[0] is recovered
+    print("Modern and legacy records, infeasible results and recovery passed", flush=True)
+
+
+def draft_restart(test):
+    deadline = time.monotonic() + .3
+    while time.monotonic() < deadline:
+        test.pump()
+        time.sleep(.015)
+    assert not test.app._running and test.app.last_result is None
+    assert test.app._config_document() == read_json(test.work / "machine.json")
+    print("Window-manager close and restart preserved an unsolved draft", flush=True)
+
+
+def restart(test):
+    restored = test.solved()
+    assert restored.device == "Release D/T check" and restored.op.feasible
+    expected = read_json(test.work / "machine.json")
+    assert test.app._config_document() == expected
+    assert model_state(restored.model) == model_state(test.effective())
+    print("Window-manager close saved settings and a fresh process resumed the solved inputs", flush=True)
+
+
+def applicability(test):
+    app = test.app
+    test.edit(DRAFT_GEOMETRY | {
+        "plasma.effective_charge": 2, "aux.p_icrh_MW": 100, "aux.icrh_f_e": 0, "aux.icrh_f_i": 1,
+    })
+    app.alpha_var.set(False)
+    assert app._run()
+    result = test.solved()
+    op = result.op
+    assert op.feasible and op.Ti0_keV > 100 and not test.dialog_warnings
+    assert np.isnan(op.pf_total_w) and np.isnan(op.neutron_rate_s)
+    assert not np.isfinite(result.scan["Pf_tot"]).any()
+    assert "exceeds the thermal reactivity fit range" in test.assumptions()
+    assert app.dash_values["Pf_tot"].cget("text") == "N/A"
+    test.tab("Fusion")
+    assert any("N/A" in t.get_text() for ax in app.fusion_fig.axes for t in ax.texts)
+    destination = test.work / "fit-limit.json"
+    test.dialog(app._export_json, "asksaveasfilename", destination)
+    record = read_json(destination)["operating_point"]
+    assert record["pf_total_w"] is None and record["neutron_rate_s"] is None
+    print(f"Feasible power balance at Ti0={op.Ti0_keV:.4f} keV, outside the D–D fit range. "
+          "GUI N/A, scan gaps and strict JSON null passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--screenshots", type=Path, help="Optional directory for Tk screenshots")
+    parser.add_argument("--case", choices=("all", "presets", "workflow", "applicability"), default="all")
+    parser.add_argument("--phase", choices=("presets", "workflow", "draft_restart", "records_and_recovery", "restart", "applicability"),
+                        help=argparse.SUPPRESS)
+    parser.add_argument("--work", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.phase:
+        if args.work is None:
+            parser.error("--phase requires --work")
+        test = Acceptance(args.work, args.screenshots,
+                          short_scan=args.phase in ("presets", "records_and_recovery"))
+        globals()[args.phase](test)
+        test.close()
+        raise AssertionError("The window close callback did not exit")
+    screenshots = args.screenshots.resolve() if args.screenshots else None
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+    sequences = {
+        "presets": ("presets",),
+        "workflow": ("workflow", "draft_restart", "records_and_recovery", "restart"),
+        "applicability": ("applicability",),
+    }
+    wanted = sequences if args.case == "all" else (args.case,)
+    with tempfile.TemporaryDirectory(prefix="hi-fns-acceptance-") as folder:
+        for case in wanted:
+            work = Path(folder) / case
+            work.mkdir()
+            for phase in sequences[case]:
+                if phase == "records_and_recovery":
+                    # Start import from a fresh Tk session. The restore check
+                    # then consumes settings written by the real close path.
+                    (work / "settings.json").unlink()
+                cmd = [sys.executable, "-B", "-m", "benchmarks.release_acceptance",
+                       "--phase", phase, "--work", str(work)]
+                if screenshots:
+                    cmd += ["--screenshots", str(screenshots)]
+                subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    main()
