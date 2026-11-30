@@ -17,7 +17,7 @@ from hotjass.core import BeamParams, HotJassModel, PlasmaParams
 from hotjass.physics import E_CHARGE
 
 ROOT = Path(__file__).resolve().parents[1]
-MACHINES = (("DANTE", "PONTE"), ("ITER", "ITER"), ("JET", "JET"),
+MACHINES = (("PONTE", "PONTE"), ("ITER", "ITER"), ("JET", "JET"),
             ("ST40", "ST40"), ("T-15MD", "T-15MD"), ("TCV", "TCV"))
 
 
@@ -73,7 +73,8 @@ def desktop_model(path, name):
     app = DesktopControls(entries={}, _run=lambda: None,
                           _highlight_active_preset=lambda: None,
                           **{key: ast.literal_eval(config[key]) for key in
-                             ("PLASMA_PRESETS", "MODEL_PRESETS", "PLASMA_FIELDS", "MACHINE_HEATING_PRESETS")})
+                             ("PRESET_ALIASES", "PLASMA_PRESETS", "MODEL_PRESETS",
+                              "PLASMA_FIELDS", "MACHINE_HEATING_PRESETS")})
     init = next(node for node in app_class.body if isinstance(node, ast.FunctionDef)
                 and node.name == "__init__")
     # Reuse the desktop's actual model construction and model settings.

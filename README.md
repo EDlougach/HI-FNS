@@ -1,6 +1,6 @@
 # HI-FNS
 
-**Version 0.1.0** · hotjass **0.9.0** · machine configuration schema **1**
+**0.2.0 development** · Latest release **0.1.0** · hotjass **0.9.0** · machine configuration schema **1**
 
 HI-FNS is a Linux desktop application for exploratory tokamak plasma and neutral beam injection (NBI) studies. Use it to compare operating points, scan central electron density, and examine how changes to heating, geometry, fuel composition, and loss assumptions affect a reduced plasma model.
 
@@ -39,13 +39,13 @@ After installation, run the last command to start the application directly witho
 ## First calculation
 
 1. A fresh launch opens an unsolved **NEW MACHINE** draft. Enter the missing geometry, field, current, density, and fixed confinement times, then supply heating inputs and press **Run**.
-2. To start from representative machine inputs instead, select **DANTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV**. Selecting a preset resets its inputs and starts a calculation.
+2. To start from representative machine inputs instead, select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV**. Selecting a preset resets its inputs and starts a calculation.
 3. Use **Operating point** for the central-density diagnostics and **Scan** for the density sweep. After changing inputs, press **Run** and check **Dashboard** and **Assumptions**.
 4. Use **Save config** to keep editable inputs, including drafts. **Load config** restores inputs without solving. **Run record (JSON)** exports a result and its solved inputs. **Load run record (JSON)...** restores the solved inputs and runs them again.
 
 ## Verification and documentation
 
-Application revision `81aa8e6` matched HOT-JASS at all **126 paired operating points**, with 110 feasible and 16 infeasible points in each application. Input and output mismatch counts and maximum numerical differences were zero. There were 608 matching NaN pairs. Acceptance also covered non-default models, real Tk at 1360 × 880 and 1920 × 1080, and a standalone launcher install. The comparison measures numerical agreement with the shared library. Experimental validation requires comparisons with measured discharges. [Release-candidate report](benchmarks/results/release-candidate.md)
+For v0.1.0, application revision `81aa8e6` matched HOT-JASS at all **126 paired operating points**, with 110 feasible and 16 infeasible points in each application. Input and output mismatch counts and maximum numerical differences were zero. There were 608 matching NaN pairs. Acceptance also covered non-default models, real Tk at 1360 × 880 and 1920 × 1080, and a standalone launcher install. The comparison measures numerical agreement with the shared library. Experimental validation requires comparisons with measured discharges. [Release-candidate report](benchmarks/results/release-candidate.md)
 
 - [User guide](docs/USER_GUIDE.md) · [Detailed Markdown manual](docs/HI-FNS_User_Manual.md)
 - [Physical models and applicability](docs/MODEL_LIMITATIONS.md)
