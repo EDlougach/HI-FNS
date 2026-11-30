@@ -499,6 +499,7 @@ class HIJassApp(ctk.CTk):
         self.model = HotJassModel()
         self.mode = "Operating point"
         self.last_result: Result | None = None
+        self._current_cache = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
         self._running = False
         self._last_infeasible_key: str | None = None
@@ -805,7 +806,8 @@ class HIJassApp(ctk.CTk):
         for tv in (self.tv_op, self.tv_scan):
             tv.grid(row=0, column=0, sticky="nsew")
 
-        for name in ("Dashboard", "Deposition", "Power flow", "Profiles", "Fusion", "Assumptions", "References"):
+        for name in ("Dashboard", "Deposition", "Power flow", "Profiles", "Current",
+                     "Fusion", "Assumptions", "References"):
             self.tv_op.add(name)
         for name in ("Scan", "Summary"):
             self.tv_scan.add(name)
@@ -824,6 +826,7 @@ class HIJassApp(ctk.CTk):
             "Deposition": self._build_deposition_tab,
             "Power flow": self._build_powerflow_tab,
             "Profiles": self._build_profiles_tab,
+            "Current": self._build_current_tab,
             "Fusion": self._build_fusion_tab,
             "Scan": self._build_scan_tab,
             "Summary": self._build_summary_tab,
@@ -832,6 +835,7 @@ class HIJassApp(ctk.CTk):
             "Deposition": lambda r: self._render_deposition(r),
             "Power flow": lambda r: self._render_powerflow(r),
             "Profiles": lambda r: self._render_profiles(r),
+            "Current": self._render_current,
             "Fusion": lambda r: self._render_fusion(r),
             "Scan": lambda r: self._render_scan_tab(r),
             "Summary": lambda r: self._render_summary(r),
@@ -888,7 +892,9 @@ class HIJassApp(ctk.CTk):
             return
         if name not in self._built_tabs:
             self._ensure_tab_built(name)
-        elif name in self._zoom_dirty_tabs and self.last_result is not None:
+        elif self.last_result is not None and (
+            name in self._zoom_dirty_tabs or (name == "Current" and self._current_cache is None)
+        ):
             self._zoom_dirty_tabs.discard(name)
             self._tab_renderers[name](self.last_result)
 
@@ -918,6 +924,17 @@ class HIJassApp(ctk.CTk):
         self.prof_fig, self.prof_canvas, holder = self._plot_area(
             self.tv_op.tab("Profiles"), figsize=(13.5, 6.2))
         self.prof_fig.set_layout_engine("constrained")
+        holder.pack(fill="both", expand=True)
+
+    def _build_current_tab(self):
+        tab = self.tv_op.tab("Current")
+        self.current_readout = ctk.CTkLabel(
+            tab, text="Run the operating point to evaluate current.",
+            anchor="w", justify="left", wraplength=690,
+        )
+        self.current_readout.pack(fill="x", padx=8, pady=(4, 6))
+        self.current_fig, self.current_canvas, holder = self._plot_area(tab, figsize=(9.5, 5.0))
+        self.current_fig.set_layout_engine("constrained")
         holder.pack(fill="both", expand=True)
 
     def _build_fusion_tab(self):
@@ -1279,6 +1296,8 @@ class HIJassApp(ctk.CTk):
             return
         # Keep inputs and solver rows paired until the next result is ready.
         self.model = result.model
+        if result is not self.last_result:
+            self._current_cache = None
         self.last_result = result
         self.scan = result.scan
         op = result.op
@@ -1306,6 +1325,9 @@ class HIJassApp(ctk.CTk):
                 self._tab_renderers[name](result)
         self.assump_box.delete("1.0", "end")
         self.assump_box.insert("end", self._assess(result))
+        if "Current" in self._built_tabs and self._current_visible_tab() == "Current":
+            self._zoom_dirty_tabs.discard("Current")
+            self._render_current(result)
         self._render_references()
 
     def _render_scan_tab(self, result: Result):
@@ -1680,6 +1702,125 @@ class HIJassApp(ctk.CTk):
                     ha="center", va="center", fontsize=9)
 
     # ------------------------------------------------------------ fusion tab
+    # ------------------------------------------------------------ current tab
+    def _current_drive(self, result: Result):
+        """Cache successful and unavailable diagnostics for this exact solve."""
+        if self._current_cache is None or self._current_cache[0] is not result:
+            self._current_cache = (result, result.model.current_drive(result.op))
+        return self._current_cache[1]
+
+    @staticmethod
+    def _current_by_beamline(model, current):
+        """Sum signed component currents and weight efficiency by injected power."""
+        n = len(model.beams)
+        currents = np.zeros(n)
+        profiles = np.zeros((n, len(current.rho)))
+        weighted_efficiency = np.zeros(n)
+        rows = zip(model.beam_components(), current.I_nb_per_beam_A,
+                   current.j_nb_per_beam, current.eta_cd_per_beam)
+        for (line, beam), driven, density, efficiency in rows:
+            currents[line] += driven
+            profiles[line] += density
+            weighted_efficiency[line] += efficiency * beam.power_MW
+        efficiencies = [total / beam.power_MW if beam.power_MW > 0.0 else None
+                        for total, beam in zip(weighted_efficiency, model.beams)]
+        return currents, profiles, efficiencies
+
+    @staticmethod
+    def _assumed_current_density(result, current):
+        # HOT-JASS displays this analytic profile from the returned exponent.
+        # V / (2 pi R0) is the area factor used by the library for integration.
+        area = result.volume_m3 / (2.0 * np.pi * result.model.plasma.major_radius)
+        shape = np.maximum(1.0 - np.asarray(current.rho)**2, 0.0)**current.nu_j
+        return current.I_p_A * (1.0 + current.nu_j) * shape / area
+
+    def _render_current(self, result: Result):
+        current = self._current_drive(result)
+        fig = self.current_fig
+        fig.clear()
+        disclaimer = ("Current decomposition at prescribed Ip. "
+                      "This diagnostic does not evolve the current or solve an MHD equilibrium.")
+        if current is None:
+            reason = ("infeasible operating point" if not result.op.feasible
+                      else "required radial profiles unavailable")
+            self.current_readout.configure(text=disclaimer)
+            self._unavailable_plot(fig.add_subplot(111), f"Current evaluation ({reason})")
+            self.current_canvas.draw_idle()
+            return
+
+        model = result.model
+        ma = 1e-6
+        rho = np.asarray(current.rho)
+        nb = np.asarray(current.j_nb) * ma
+        bs = np.asarray(current.j_bs) * ma
+        currents, line_profiles, efficiencies = self._current_by_beamline(model, current)
+        direction = "CCW" if model.plasma.ip_sign > 0.0 else "CW"
+        lines = [
+            disclaimer,
+            f"Ip = {current.I_p_A * ma:.4g} MA ({direction} viewed from above). "
+            "Positive diagnostic current flows along Ip.",
+            f"NBI {current.I_nb_A * ma:+.4g} MA   ·   Bootstrap {current.I_bs_A * ma:+.4g} MA   ·   "
+            f"Non-inductive {(current.I_nb_A + current.I_bs_A) * ma:+.4g} MA ({current.f_ni:.1%})",
+            f"Required inductive {current.I_ind_A * ma:+.4g} MA   ·   Ip = I_NB + I_BS + I_ind",
+        ]
+        if current.I_ind_A < 0.0:
+            lines[-1] += "   ·   Non-inductive current exceeds Ip"
+        for i, (beam, driven, eta) in enumerate(zip(model.beams, currents, efficiencies), 1):
+            label = "co" if beam.co_current else "counter"
+            lines.append(f"NBI-{i} ({beam.species}, {label})  {driven * ma:+.4g} MA   ·   "
+                         f"η_CD {self._fmt(eta)}   ·   injected {beam.power_MW:.3g} MW")
+        injected = sum(beam.power_MW for beam in model.beams)
+        lines.append(f"Total η_CD {self._fmt(current.eta_cd if injected > 0 else None)}   ·   "
+                     f"η_CD = I_NB × R₀ × line-average nₑ / injected NBI power   [10²⁰ A W⁻¹ m⁻²]")
+        if len(current.shielding) == rho.size:
+            lines.append(f"Electron shielding multiplier j_NB / j_fast   "
+                         f"{current.shielding[0]:.3f} at ρ=0   ·   "
+                         f"{np.interp(0.5, rho, current.shielding):.3f} at ρ=0.5")
+        if not model.plasma.profile_averaging:
+            lines.append("Flat 0-D plasma. Bootstrap current is zero.")
+        self.current_readout.configure(text="\n".join(lines))
+
+        ax_j, ax_q, ax_i = fig.subplots(1, 3, width_ratios=(2.25, 1.55, 1.15))
+        ax_j.plot(rho, self._assumed_current_density(result, current) * ma, color="0.48", ls="--",
+                  label="assumed total")
+        ax_j.plot(rho, nb, color="#3fa7a7", label="total NBI")
+        ax_j.plot(rho, bs, color="#e0913a", label="bootstrap")
+        ax_j.plot(rho, nb + bs, color="#c0504d", label="non-inductive")
+        for i, (beam, profile, color) in enumerate(zip(model.beams, line_profiles, ("#3b6fb0", "#7f5fb3")), 1):
+            if beam.power_MW > 0.0:
+                ax_j.plot(rho, profile * ma, color=color, ls=":", label=f"NBI-{i}")
+        ax_j.axhline(0, color="0.55", lw=0.6)
+        ax_j.set(title="Current density", xlabel=r"$\rho$", ylabel=r"$j$ [MA/m$^2$]")
+        ax_j.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), fontsize=8,
+                    ncol=2, frameon=False)
+
+        ax_q.plot(rho, current.q, color="#3b6fb0")
+        ax_q.set(title="Assumed q and collisionality", xlabel=r"$\rho$", ylabel=r"$q$")
+        ax_q.yaxis.label.set_color("#3b6fb0")
+        collisionality = np.asarray(current.nu_star_e)
+        interior = (rho > 0.0) & (rho < 1.0) & (collisionality > 0.0) & np.isfinite(collisionality)
+        if np.any(interior):
+            ax_nu = ax_q.twinx()
+            ax_nu.semilogy(rho[interior], collisionality[interior], color="#7f5fb3", ls="--")
+            ax_nu.set_ylabel(r"$\nu^*_e$", color="#7f5fb3")
+            ax_nu.tick_params(labelsize=8)
+        else:
+            ax_q.text(0.04, 0.95, "Collisionality: N/A", transform=ax_q.transAxes, va="top", fontsize=8)
+
+        ax_i.bar(("NBI", "BS", "Ind."), np.array([current.I_nb_A, current.I_bs_A, current.I_ind_A]) * ma,
+                 color=("#3fa7a7", "#e0913a", "0.6"), width=0.6)
+        ax_i.axhline(current.I_p_A * ma, color="0.25", ls="--", lw=1.0, label=r"prescribed $I_p$")
+        ax_i.axhline(0, color="0.45", lw=0.6)
+        ax_i.set(title="Current components", ylabel="Current [MA]")
+        ax_i.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), frameon=False, fontsize=8)
+
+        for ax in (ax_j, ax_q, ax_i):
+            ax.title.set_fontsize(10)
+            ax.tick_params(labelsize=8)
+            ax.grid(axis="y", alpha=0.25)
+            ax.set_axisbelow(True)
+        self.current_canvas.draw_idle()
+
     def _render_fusion(self, result: Result):
         op = result.op
         mw = 1.0e-6
