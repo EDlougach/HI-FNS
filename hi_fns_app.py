@@ -352,6 +352,16 @@ class HIJassApp(ctk.CTk):
     }
 
     MODEL_PRESETS = {
+        # Shared physical settings without rail controls. Apply to both preset
+        # runs and restored inputs, independently of any previous result.
+        "defaults": {
+            "plasma": {
+                "tauE_enhancement": 0.0, "q0": 1.0, "delayed_loss_factor": 0.0,
+                "cm_energy_correction": False, "ip_sign": 1.0, "bt_sign": 1.0,
+                "orbit_loss_deposition": "consistent",
+            },
+            "beam": {"beam_width_m": 0.0, "beam_height_m": 0.0, "vertical_angle_deg": 0.0},
+        },
         "DANTE": {"orbit_model": "ST orbits - P_phi orbit boundary", "shine_through_model": "Suzuki",
                   "cx_loss_fraction": 0.0},
         "ITER": {"orbit_model": "Large-aspect (q* rho_Li)", "shine_through_model": "Janev"},
@@ -478,7 +488,6 @@ class HIJassApp(ctk.CTk):
         self.minsize(1100, 720)
 
         self.model = HotJassModel()
-        self.model.plasma.orbit_loss_deposition = "consistent"
         self.mode = "Operating point"
         self.last_result: Result | None = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
@@ -969,6 +978,9 @@ class HIJassApp(ctk.CTk):
     def _apply_inputs(self, model) -> list[str]:
         errors: list[str] = []
         plasma = model.plasma
+        defaults = self.MODEL_PRESETS["defaults"]
+        for field, value in defaults["plasma"].items():
+            setattr(plasma, field, value)
         fuel_fields = ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction")
         fuel_fractions = {}
         for label, field, _ in self.PLASMA_FIELDS:
@@ -1061,6 +1073,8 @@ class HIJassApp(ctk.CTk):
                     setattr(plasma, field, fraction / total)
 
         for beam_index, beam in enumerate(model.beams):
+            for field, value in defaults["beam"].items():
+                setattr(beam, field, value)
             prefix = f"beam{beam_index}"
             species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
             if species not in ("H", "D", "T"):
@@ -1125,8 +1139,9 @@ class HIJassApp(ctk.CTk):
     def _run(self):
         if self._running:
             return
-        model = HotJassModel(dataclasses.replace(self.model.plasma),
-                             [dataclasses.replace(beam) for beam in self.model.beams])
+        # Build the next solve from the rail and preset defaults. The last
+        # solved model remains the snapshot used by result tabs and exports.
+        model = HotJassModel()
         errors = self._apply_inputs(model)
         if errors:
             self._refresh_dirty()
@@ -1199,7 +1214,7 @@ class HIJassApp(ctk.CTk):
             if name in self._built_tabs:
                 self._tab_renderers[name](result)
         self.assump_box.delete("1.0", "end")
-        self.assump_box.insert("end", self._assess(self.model, result.op))
+        self.assump_box.insert("end", self._assess(result))
         self._render_references()
 
     def _render_scan_tab(self, result: Result):
@@ -1322,7 +1337,7 @@ class HIJassApp(ctk.CTk):
                 cx[f"cx{i + 1}"] = (
                     f"{f_p:.3f} / {f_n:.3f} / {gam:.3f}   "
                     f"(n0={n0:.2e} m^-3, escape~{esc:.1e}){warn}")
-        n_line, n_gw, f_gw = self._greenwald()
+        n_line, n_gw, f_gw = self._greenwald(plasma)
         Ip_MA = plasma.plasma_current / 1e6
         if st_orbit:
             q_star = physics.safety_factor_cyl_edge_arbitrary_A(
@@ -1352,10 +1367,11 @@ class HIJassApp(ctk.CTk):
             v_phi_label = f"{op.v_phi_m_s / 1e3:+.2f} km/s  (M={mach:+.2f}, c_s~{cs / 1e3:.1f} km/s){extra}"
 
         heating = (op.P_useful_w, op.P_alpha_w, op.P_aux_e_w, op.P_aux_i_w)
+        confinement = self._confinement_label(plasma)
         values = {
             "tauE": f"{self._fmt(op.tau_E_s)} / {self._fmt(op.tau_Ei_s)}"
-                    + ("  (input)" if self.confinement_var.get() == "Fixed tauE (input)"
-                       else f"  ({self.confinement_var.get()})"),
+                    + ("  (input)" if (plasma.tau_Ee_mode, plasma.tau_Ei_mode) == ("fixed", "fixed")
+                       else f"  ({confinement})"),
             "Te": self._fmt(op.Te_keV) + ("  (<T>)" if prof_on else ""),
             "Ti": self._fmt(op.Ti_keV) + ("  (<T>)" if prof_on else ""),
             "T0": (f"{self._fmt(te0)} / {self._fmt(ti0)}" if prof_on
@@ -1886,21 +1902,22 @@ class HIJassApp(ctk.CTk):
         canvas.draw()
         return canvas.get_tk_widget()
 
-    def _active_reference_keys(self):
-        """(group title -> [ref keys]) for the currently selected models."""
-        ee, ei = CONFINEMENT_MODES[self.confinement_var.get()]
-        orbit = ORBIT_MODELS[self.orbit_model_var.get()]
-        shine = {getattr(self, f"shine_var_{i}").get() for i in range(len(self.model.beams))}
+    def _active_reference_keys(self, model):
+        """(group title -> [ref keys]) for a model snapshot."""
+        plasma = model.plasma
+        ee, ei = plasma.tau_Ee_mode, plasma.tau_Ei_mode
+        orbit = plasma.orbit_model
+        shine = {beam.shine_through_model for beam in model.beams}
         groups: dict[str, list[str]] = {}
 
         groups["Machine geometry"] = ["__machine__"]
 
         stop = []
-        if "Riviere" in shine or "Manual" in shine:
+        if shine & {"riviere", "manual"}:
             stop.append("riviere")
-        if "Janev" in shine:
+        if "janev_suzuki" in shine:
             stop.append("janev_suzuki")
-        if "Suzuki" in shine:
+        if "suzuki" in shine:
             stop.append("suzuki")
         stop.append("stix")
         groups["Beam stopping / deposition"] = stop
@@ -1920,7 +1937,7 @@ class HIJassApp(ctk.CTk):
             conf = ["iter98y2"]
         groups["Confinement model"] = conf
 
-        if self.orbit_var.get():
+        if plasma.enable_orbit_loss:
             if orbit in ("st_meanshift", "st_pitch", "st_pphi"):
                 groups["First-orbit loss model"] = [
                     "akers_start", "gwb1981", "linliu_miller", "uckan", "goldston_rutherford"]
@@ -1928,26 +1945,29 @@ class HIJassApp(ctk.CTk):
                 groups["First-orbit loss model"] = ["wesson", "goldston_rutherford"]
 
         prim = ["bosch_hale", "nrl"]
-        if self.model.plasma.enable_equipartition:
+        if plasma.enable_equipartition:
             prim.append("nrl")
         groups["Fusion & plasma primitives"] = list(dict.fromkeys(prim))
 
-        cx_mode = CX_MODELS[self.cx_model_var.get()]
+        cx_mode = plasma.cx_model
         if cx_mode == "manual_fraction":
             groups["Charge-exchange loss"] = ["pppl1280_cx"]
         else:
             groups["Charge-exchange loss"] = [
                 "janev_smith_1993", "swaczyna_2024", "freeman_jones_1974", "pppl1280_cx"]
 
-        if ROTATION_MODELS[self.rotation_model_var.get()] != "off":
+        if plasma.rotation_model != "off":
             groups["Bulk toroidal rotation"] = ["wesson", "stix"]
         return groups
 
     def _render_references(self):
         for child in self.ref_frame.winfo_children():
             child.destroy()
+        if self.last_result is None:
+            return
+        device = self.last_result.device
         row = 0
-        for title, keys in self._active_reference_keys().items():
+        for title, keys in self._active_reference_keys(self.last_result.model).items():
             ctk.CTkLabel(self.ref_frame, text=title, anchor="w",
                          font=ctk.CTkFont(size=13, weight="bold")).grid(
                 row=row, column=0, sticky="w", padx=6, pady=(10, 2))
@@ -1956,7 +1976,7 @@ class HIJassApp(ctk.CTk):
             for key in keys:
                 if key == "__machine__":
                     rows = MACHINE_REFERENCES.get(
-                        self.active_device, [(f"{self.active_device}: no reference on file.", "")])
+                        device, [(f"{device}: no reference on file.", "")])
                 else:
                     if key in seen:
                         continue
@@ -2323,7 +2343,7 @@ class HIJassApp(ctk.CTk):
         details = fig.add_subplot(grid[3, :])
         details.set_axis_off()
         params = "\n".join(textwrap.fill(line, width=125, subsequent_indent="  ")
-                           for line in self._summary_parameters().splitlines())
+                           for line in self._summary_parameters(result).splitlines())
         footer = details.text(0, 0.98, params, transform=details.transAxes,
                               fontsize=7, va="top", family="monospace", linespacing=1.05)
         # The footer has its own row and must not squeeze the plot columns.
@@ -2331,12 +2351,18 @@ class HIJassApp(ctk.CTk):
         self.sum_canvas.draw_idle()
 
     # --------------------------------------------------------------- helpers
-    def _greenwald(self, n_e0: float | None = None):
+    @staticmethod
+    def _confinement_label(plasma):
+        modes = plasma.tau_Ee_mode, plasma.tau_Ei_mode
+        return next((label for label, pair in CONFINEMENT_MODES.items() if pair == modes),
+                    " / ".join(modes))
+
+    @staticmethod
+    def _greenwald(p, n_e0: float | None = None):
         """(<n_e>_line, n_GW, <n_e>/n_GW) in m^-3, for on-axis density n_e0
         (default: central_density).  <n_e> = n_e0 * L, L = line-average of the
         (1-rho^2)^(2 p_n) profile shape.  n_GW = Ip[MA]/(pi a^2) x 1e20.
         """
-        p = self.model.plasma
         n_e0 = p.central_density if n_e0 is None else float(n_e0)
         n_gw = (p.plasma_current / 1e6) / (np.pi * max(p.minor_radius, 1e-6) ** 2) * 1e20
         rho = np.linspace(0.0, 1.0, 201)
@@ -2346,17 +2372,18 @@ class HIJassApp(ctk.CTk):
         n_line = n_e0 * shape
         return n_line, n_gw, (n_line / n_gw if n_gw > 0 else float("inf"))
 
-    def _assess(self, model: HotJassModel, op) -> str:
+    def _assess(self, result: Result) -> str:
+        model, op = result.model, result.op
         plasma = model.plasma
         aspect = plasma.major_radius / max(plasma.minor_radius, 1e-6)
         lines = ["ASSUMPTIONS & VALIDITY", "=" * 40, ""]
-        lines.append(f"Device: {self.active_device}    aspect ratio A = R0/a = {aspect:.2f}")
-        n_line, n_gw, f_gw = self._greenwald()
+        lines.append(f"Device: {result.device}    aspect ratio A = R0/a = {aspect:.2f}")
+        n_line, n_gw, f_gw = self._greenwald(plasma)
         lines.append(f"Greenwald (at ne_c={plasma.central_density:.3g} on-axis):"
                      f"  <n_e>_line = n_e0*L = {n_line:.3e}  (L = line-avg of (1-rho^2)^2p_n),"
                      f"  n_GW = Ip/(pi a^2) = {n_gw:.3e} m^-3,  <n_e>/n_GW = {f_gw:.3f}"
                      + ("   ! above the Greenwald limit" if f_gw > 1.0 else ""))
-        lines.append(f"Confinement model: {self.confinement_var.get()}")
+        lines.append(f"Confinement model: {self._confinement_label(plasma)}")
         lines.append(f"  tau_Ee_mode = {plasma.tau_Ee_mode}, tau_Ei_mode = {plasma.tau_Ei_mode}")
         if plasma.tau_Ee_mode == "fixed":
             lines.append(f"  fixed tauE,e = {plasma.tauE_e:.4g} s")
@@ -2551,21 +2578,21 @@ class HIJassApp(ctk.CTk):
                 lines.append(f"  ! Ti = {op.Ti_keV:.0f} keV is implausibly high.")
         return "\n".join(lines)
 
-    def _tau_used_str(self, scan_key: str, mode: str, manual_val: float) -> str:
+    @staticmethod
+    def _tau_used_str(scan, scan_key: str, mode: str, manual_val: float) -> str:
         """String for an actually-used confinement time: the fixed input value,
         or the min..max range over the current scan for a physics-based mode.
         """
         if mode == "fixed":
             return f"{manual_val:.3g} s (fixed input)"
-        sc = getattr(self, "scan", None)
-        if sc is not None and scan_key in sc:
-            v = sc[scan_key][np.isfinite(sc[scan_key])]
+        if scan_key in scan:
+            v = scan[scan_key][np.isfinite(scan[scan_key])]
             if v.size:
                 return f"[{v.min():.3g} .. {v.max():.3g}] s ({mode})"
         return f"N/A ({mode})"
 
-    def _summary_parameters(self) -> str:
-        p = self.model.plasma
+    def _summary_parameters(self, result: Result) -> str:
+        p = result.model.plasma
         equip_state = "ON" if p.enable_equipartition else "off"
         alpha_state = f"ON (f_alpha={p.f_alpha:.3g})" if p.alpha_heating else "off"
         orbit_model_short = {"large_aspect": "large-A", "st_meanshift": "ST mean-shift",
@@ -2574,13 +2601,13 @@ class HIJassApp(ctk.CTk):
         orbit_state = f"ON [{orbit_model_short}]" if p.enable_orbit_loss else "off"
         prof_state = ("ON (n_e0 -> <n_e>; <T> + T0 reported)"
                       if getattr(p, "profile_averaging", False) else "off (uniform n_e, T)")
-        _, n_gw, f_gw_c = self._greenwald()
-        f_gw_lo = self._greenwald(p.n_e_min)[2]
-        f_gw_hi = self._greenwald(p.n_e_max)[2]
-        tau_e_str = self._tau_used_str("tauE_e", p.tau_Ee_mode, p.tauE_e)
-        tau_i_str = self._tau_used_str("tauE_i", p.tau_Ei_mode, p.tauE_i)
+        _, n_gw, f_gw_c = self._greenwald(p)
+        f_gw_lo = self._greenwald(p, p.n_e_min)[2]
+        f_gw_hi = self._greenwald(p, p.n_e_max)[2]
+        tau_e_str = self._tau_used_str(result.scan, "tauE_e", p.tau_Ee_mode, p.tauE_e)
+        tau_i_str = self._tau_used_str(result.scan, "tauE_i", p.tau_Ei_mode, p.tauE_i)
         lines = [
-            f"Device: {self.active_device}    R0={p.major_radius:.3g} m    a={p.minor_radius:.3g} m    "
+            f"Device: {result.device}    R0={p.major_radius:.3g} m    a={p.minor_radius:.3g} m    "
             f"k={p.elongation:.3g}    delta={p.triangularity:.3g}\n"
             f"B0={p.toroidal_field:.3g} T    Ip={p.plasma_current / 1e6:.3g} MA    "
             f"Zeff={p.effective_charge:.3g}    ne_c(on-axis)={p.central_density:.3g}    "
@@ -2588,7 +2615,7 @@ class HIJassApp(ctk.CTk):
             f"n_GW={n_gw:.3g} m^-3    <n_e>/n_GW: {f_gw_c:.2f} at ne_c, "
             f"[{f_gw_lo:.2f} .. {f_gw_hi:.2f}] across the scan\n"
             f"H/D/T={p.hydrogen_fraction:.3g}/{p.deuterium_fraction:.3g}/{p.tritium_fraction:.3g}    "
-            f"conf={self.confinement_var.get()}\n"
+            f"conf={self._confinement_label(p)}\n"
             f"tauE,e used = {tau_e_str}    tauE,i used = {tau_i_str}\n"
             f"e-i equipartition={equip_state}    alpha self-heating={alpha_state}    "
             f"first-orbit loss={orbit_state}    CX model={CX_MODELS_INV.get(p.cx_model, p.cx_model)}"
@@ -2597,7 +2624,7 @@ class HIJassApp(ctk.CTk):
             f"ECRH={p.p_ecrh_MW:.3g} MW (f_e={p.ecrh_f_e:.3g})    "
             f"ICRH={p.p_icrh_MW:.3g} MW (f_e={p.icrh_f_e:.3g}, f_i={p.icrh_f_i:.3g})",
         ]
-        for index, beam in enumerate(self.model.beams, start=1):
+        for index, beam in enumerate(result.model.beams, start=1):
             lines.append(f"NBI-{index}: {beam.species.upper()}    P={beam.power_MW:.3g} MW    "
                          f"E={beam.beam_energy_keV:.3g} keV    model={beam.shine_through_model}    "
                          f"{'co' if beam.co_current else 'counter'}-current   "
