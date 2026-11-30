@@ -378,8 +378,8 @@ class HIJassApp(ctk.CTk):
         ("Elongation kappa", "elongation", 2.2),
         ("Triangularity delta", "triangularity", -0.35),
         ("Z_eff", "effective_charge", 2.0),
-        ("B0 [T]", "toroidal_field", 1.5),
-        ("Ip [MA]", "plasma_current_MA", 1.5),
+        ("B0 [T] (+CCW)", "toroidal_field", 1.5),
+        ("Ip [MA] (+CCW)", "plasma_current_MA", 1.5),
         ("Density peaking", "density_peaking", 0.1),
         ("Temp peaking (electron)", "temp_peaking", 1.0),
         ("Temp peaking (ion, -1=same)", "temp_peaking_i", -1.0),
@@ -452,6 +452,7 @@ class HIJassApp(ctk.CTk):
 
     DASH_ROWS = [
         ("Feasibility", "feasibility"),
+        ("B0 [T] / Ip [MA] (+CCW)", "field_current"),
         ("tau_E,e / tau_E,i [s]", "tauE"),
         ("Confinement enhancement", "tauE_enhancement"),
         ("T_e [keV]", "Te"), ("T_i [keV]", "Ti"),
@@ -478,7 +479,7 @@ class HIJassApp(ctk.CTk):
         ("<E_fast> [keV]", "E_fast"), ("beta_t [%]", "beta_t"),
         ("q* (edge safety factor)", "q_star"),
         ("q0 (assumed, dimensionless)", "q0"),
-        ("Toroidal rotation v_phi [km/s] (Mach)", "v_phi"),
+        ("Toroidal rotation [km/s] (+co)", "v_phi"),
         ("<n_e>/n_GW  (Greenwald, at ne_c)", "f_gw"),
         ("Dominant loss", "dominant"),
     ]
@@ -1025,8 +1026,18 @@ class HIJassApp(ctk.CTk):
                     errors.append(f"{label} must be finite and between 0 and 1")
                 else:
                     fuel_fractions[field] = value
+            elif field == "toroidal_field":
+                if not np.isfinite(value) or not 0.01 <= abs(value) <= 25.0:
+                    errors.append("B0 magnitude must be finite and between 0.01 and 25 T")
+                else:
+                    plasma.toroidal_field = abs(value)
+                    plasma.bt_sign = -1.0 if value < 0.0 else 1.0
             elif field == "plasma_current_MA":
-                plasma.plasma_current = value * 1.0e6
+                if not np.isfinite(value) or not 0.001 <= abs(value) <= 50.0:
+                    errors.append("Ip magnitude must be finite and between 0.001 and 50 MA")
+                else:
+                    plasma.plasma_current = abs(value) * 1.0e6
+                    plasma.ip_sign = -1.0 if value < 0.0 else 1.0
             else:
                 setattr(plasma, field, value)
         if plasma.n_e_min <= 0 or plasma.n_e_max <= plasma.n_e_min:
@@ -1412,6 +1423,8 @@ class HIJassApp(ctk.CTk):
         heating = (op.P_useful_w, op.P_alpha_w, op.P_aux_e_w, op.P_aux_i_w)
         confinement = self._confinement_label(plasma)
         values = {
+            "field_current": (f"{plasma.bt_sign * plasma.toroidal_field:+.3g} / "
+                              f"{plasma.ip_sign * Ip_MA:+.3g}"),
             "tauE": f"{self._fmt(op.tau_E_s)} / {self._fmt(op.tau_Ei_s)}"
                     + ("  (input)" if (plasma.tau_Ee_mode, plasma.tau_Ei_mode) == ("fixed", "fixed")
                        else f"  ({confinement})"),
@@ -1641,19 +1654,18 @@ class HIJassApp(ctk.CTk):
         """Sample the beam's real (R_t, Z_t) tangent chord through the plasma:
         distance-from-entry s, major radius R, normalised flux label rho, local
         n_e, neutral survival I(s)/I0 and the (unnormalised) fast-ion birth
-        rate n_e*sigma*I(s)/I0. Uses physics.tangential_chord() so off-axis /
-        vertically-shifted injection is handled consistently with the solver.
+        rate n_e*sigma*I(s)/I0. Neutral attenuation follows distance from
+        entry in either absolute toroidal direction.
         """
         R0, a = plasma.major_radius, plasma.minor_radius
         rcp = plasma.centrepost_radius if getattr(plasma, "centrepost_radius", -1.0) > 0.0 else None
-        ch = physics.tangential_chord(
-            R0, a, plasma.elongation, tangent_R_m=beam.tangent_R_m,
-            tangent_Z_m=beam.tangent_Z_m, R_centrepost_m=rcp, n_samples=n)
-        if ch is None:
+        Rt = R0 if beam.tangent_R_m is None else max(beam.tangent_R_m, 1e-3)
+        s_ray, rho_ray, _, hit, _, y_ray = physics.tangential_chords(
+            R0, a, plasma.elongation, np.array([Rt]), np.array([beam.tangent_Z_m]),
+            R_centrepost_m=rcp, n_samples=n, return_z=True)
+        if not hit[0]:
             return None
-        s, rho, R = ch
-        y_out = 0.5 * s[-1]
-        Rt = float(beam.tangent_R_m) if beam.tangent_R_m else R0
+        s, rho, y = s_ray[0], rho_ray[0], y_ray[0]
         pn = max(plasma.density_peaking, 0.0) if plasma.profile_averaging else 0.0
         ne = plasma.central_density * np.maximum(1.0 - rho ** 2, 0.0) ** (2.0 * pn)
         A = physics.beam_mass_number(beam.species.upper())
@@ -1669,11 +1681,8 @@ class HIJassApp(ctk.CTk):
         tau = tau - tau[0]
         survival = np.exp(-tau)
         birth = ne * sigma * survival
-        i_tan = int(np.argmin(R))
-        return dict(s=s, R=R, rho=rho, ne=ne, survival=survival, birth=birth,
-                    ds=ds, Rt=Rt, y_out=y_out, s_tan=float(s[i_tan]),
-                    blocked=bool(i_tan >= len(s) - 2),
-                    f_capt=float(1.0 - np.exp(-tau[-1])))
+        return dict(s=s, survival=survival, birth=birth, Rt=Rt,
+                    entry=y[0], end=y[-1], blocked=y[-1] < 0.0)
 
     def _orbit_cutoff_rho(self, beam, plasma):
         """Return the hard cutoff when the active model uses one."""
@@ -1719,7 +1728,7 @@ class HIJassApp(ctk.CTk):
 
     def _render_deposition(self, result: Result):
         op = result.op
-        model = self.model
+        model = result.model
         plasma = model.plasma
         fig = self.dep_fig
         fig.clear()
@@ -1738,28 +1747,30 @@ class HIJassApp(ctk.CTk):
         r_cp = plasma.centrepost_radius if getattr(plasma, "centrepost_radius", -1.0) > 0.0 else (R0 - a)
         ax.fill(r_cp * np.cos(th), r_cp * np.sin(th), color="0.75", zorder=0)
         ax.text(0.0, 0.0, "post", ha="center", va="center", fontsize=6.5, color="0.4")
-        ax.annotate("", xy=((R0 + a) * np.cos(0.55), (R0 + a) * np.sin(0.55)),
-                    xytext=((R0 + a) * np.cos(0.25), (R0 + a) * np.sin(0.25)),
-                    arrowprops=dict(arrowstyle="-|>", color="0.55", lw=1.4))
-        ax.text((R0 + a) * 1.03, 0.0, r"$I_p$", color="0.5", fontsize=8, va="center")
+        for label, sign, angle, radius, color in (
+            (r"$I_p$", plasma.ip_sign, 2.35, R0, "0.45"),
+            (r"$B_t$", plasma.bt_sign, 3.9, R0 + a, "#2f7d32"),
+        ):
+            arc = np.array([angle - sign * 0.19, angle + sign * 0.19])
+            tail, head = radius * np.column_stack((np.cos(arc), np.sin(arc)))
+            ax.annotate("", xy=head, xytext=tail,
+                        arrowprops=dict(arrowstyle="-|>", color=color, lw=1.4,
+                                        connectionstyle=f"arc3,rad={-0.1 * sign}"))
+            x, y = radius * 1.13 * np.array([np.cos(angle), np.sin(angle)])
+            direction = "CCW" if sign > 0 else "CW"
+            ax.text(x, y, f"{label} {direction}", color=color, fontsize=7,
+                    ha="center", va="center")
         nb = len(model.beams)
         for i, (beam, ch) in enumerate(zip(model.beams, chords)):
             c = colors[i % len(colors)]
             phi = np.deg2rad(38.0 * (i - (nb - 1) / 2.0))
-            Rt = min(float(beam.tangent_R_m or R0), R0 + a)
+            Rt = ch["Rt"] if ch else min(float(beam.tangent_R_m or R0), R0 + a)
             p = np.array([Rt * np.cos(phi), Rt * np.sin(phi)])
-            d = np.array([-np.sin(phi), np.cos(phi)])
-            if ch:
-                s_end = ch["s"][-1]
-                t_entry, t_end = -ch["s_tan"], s_end - ch["s_tan"]   # offsets from tangency
-            else:
-                t_entry, t_end = -0.6 * a, 0.6 * a
-            # co-current: beam enters from the -d (clockwise) side and travels
-            # +d (with Ip, drawn CCW); counter: mirror. Flip the whole chord so
-            # p1 is always the physical entry and p1->p2 the travel direction.
-            if not beam.co_current:
-                t_entry, t_end = -t_end, -t_entry
-                d = -d
+            direction = plasma.ip_sign if beam.co_current else -plasma.ip_sign
+            d = direction * np.array([-np.sin(phi), np.cos(phi)])
+            # Chord offsets are already ordered from entry along the beam.
+            # Flipping d mirrors the path, including a centre-post endpoint.
+            t_entry, t_end = (ch["entry"], ch["end"]) if ch else (-0.6 * a, 0.6 * a)
             p1, p2 = p + d * t_entry, p + d * t_end
             ax.plot([p1[0], p2[0]], [p1[1], p2[1]], color=c, lw=1.5, alpha=0.9)
             ax.annotate("", xy=(p1 + (p2 - p1) * 0.55), xytext=p1,
@@ -1804,7 +1815,7 @@ class HIJassApp(ctk.CTk):
         ax.set_ylim(0.0, 1.03)
         ax2.set_ylabel("fast-ion birth rate (norm.)")
         ax2.set_ylim(0.0, 1.05)
-        ax.set_title("Chord preview: full-energy component only", fontsize=10)
+        ax.set_title("Neutral chord preview: full-energy component", fontsize=10)
         ax.grid(alpha=0.2)
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
@@ -2430,6 +2441,11 @@ class HIJassApp(ctk.CTk):
         aspect = plasma.major_radius / max(plasma.minor_radius, 1e-6)
         lines = ["ASSUMPTIONS & VALIDITY", "=" * 40, ""]
         lines.append(f"Device: {result.device}    aspect ratio A = R0/a = {aspect:.2f}")
+        lines.append(f"B0 = {plasma.bt_sign * plasma.toroidal_field:+.3g} T, "
+                     f"Ip = {plasma.ip_sign * plasma.plasma_current / 1e6:+.3g} MA "
+                     "(positive is counter-clockwise viewed from above).")
+        lines.append("Beam co/counter labels are relative to Ip. Safety factors use field and current magnitudes.")
+        lines.append("The shared solver evaluates birth pitch using the signed fields and beam direction.")
         n_line, n_gw, f_gw = self._greenwald(plasma)
         lines.append(f"Greenwald (at ne_c={plasma.central_density:.3g} on-axis):"
                      f"  <n_e>_line = n_e0*L = {n_line:.3e}  (L = line-avg of (1-rho^2)^2p_n),"
@@ -2524,7 +2540,7 @@ class HIJassApp(ctk.CTk):
                 lines.append(f"Bulk toroidal rotation: manual, v_phi={plasma.manual_v_phi_m_s:.3g} m/s (+=co-current)")
             else:
                 lines.append(f"Bulk toroidal rotation: momentum balance, tau_phi={plasma.tau_phi_over_tauEi:.2g}*tau_E,i "
-                             f"(v_phi and net NBI torque shown on the Dashboard)")
+                             "(Dashboard v_phi and NBI torque are positive along Ip)")
             lines.append("  Only the beam-target reactivity's relative velocity sees v_phi (per-beam co/counter")
             lines.append("  direction) -- shine-through, first-orbit and CX loss are unaffected (v_phi << v_beam).")
             lines.append("  No validated tau_phi (momentum confinement time) scaling exists; tau_phi~tau_E,i is a")
@@ -2663,7 +2679,8 @@ class HIJassApp(ctk.CTk):
         lines = [
             f"Device: {result.device}    R0={p.major_radius:.3g} m    a={p.minor_radius:.3g} m    "
             f"k={p.elongation:.3g}    delta={p.triangularity:.3g}\n"
-            f"B0={p.toroidal_field:.3g} T    Ip={p.plasma_current / 1e6:.3g} MA    "
+            f"B0={p.bt_sign * p.toroidal_field:+.3g} T    "
+            f"Ip={p.ip_sign * p.plasma_current / 1e6:+.3g} MA (+CCW)    "
             f"Zeff={p.effective_charge:.3g}    ne_c(on-axis)={p.central_density:.3g}    "
             f"ne_scan=[{p.n_e_min:.3g}, {p.n_e_max:.3g}] m^-3\n"
             f"n_GW={n_gw:.3g} m^-3    <n_e>/n_GW: {f_gw_c:.2f} at ne_c, "
@@ -2840,6 +2857,11 @@ class HIJassApp(ctk.CTk):
             self.status.configure(text="Not a HI-FNS run record (missing plasma/beams)", text_color="#c0504d")
             return
 
+        if any(plasma_dict.get(flag, 1.0) not in (-1.0, 1.0) for flag in ("bt_sign", "ip_sign")):
+            self.status.configure(text="Invalid: run record direction flags must be +1 or -1",
+                                  text_color="#c0504d")
+            return
+
         def set_entry(key, value):
             if key in self.entries:
                 self.entries[key].delete(0, "end")
@@ -2851,9 +2873,19 @@ class HIJassApp(ctk.CTk):
         for field in ("tauE_enhancement", "q0"):
             if field not in plasma_dict:
                 set_entry(f"plasma.{field}", defaults[field])
+        for field, flag, key, unit in (
+            ("toroidal_field", "bt_sign", "plasma.toroidal_field", 1.0),
+            ("plasma_current", "ip_sign", "plasma.plasma_current_MA", 1.0e6),
+        ):
+            if field in plasma_dict:
+                raw = plasma_dict[field]
+                try:
+                    value = abs(float(raw)) / unit * plasma_dict.get(flag, 1.0)
+                except (TypeError, ValueError, OverflowError):
+                    value = raw
+                set_entry(key, value)
         for field, value in plasma_dict.items():
-            if field == "plasma_current":
-                set_entry("plasma.plasma_current_MA", value / 1.0e6)
+            if field in ("toroidal_field", "plasma_current"):
                 continue
             prefix = self._PLASMA_ENTRY_PREFIX_OVERRIDE.get(field, "plasma")
             set_entry(f"{prefix}.{field}", value)
