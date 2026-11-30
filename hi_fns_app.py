@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import queue
 import subprocess
@@ -21,6 +22,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
+from types import SimpleNamespace
 
 import customtkinter as ctk
 import matplotlib
@@ -505,7 +507,12 @@ class HIJassApp(ctk.CTk):
         self._last_infeasible_key: str | None = None
         self._applied_snapshot: dict[str, str] = {}
         self._saved = self._load_settings()
-        self.active_device = self._saved.get("_active_device", "DANTE")
+        self.active_device = self._saved.get("_active_device", "NEW MACHINE")
+        self._original_preset = self._saved.get(
+            "_original_preset", self.active_device if self.active_device in self.PLASMA_PRESETS else None)
+        self._config_revision = 0
+        self._running_input_state = None
+        self._solved_input_state = None
 
         saved_scale = self._saved.get("_ui_scale", 1.0)
         self._ui_scale_idx = min(
@@ -517,19 +524,29 @@ class HIJassApp(ctk.CTk):
 
         self._build_rail()
         self._build_results()
+        self.machine_name_var.trace_add("write", self._on_machine_name)
+        for attr, _ in self._config_controls().values():
+            getattr(self, attr).trace_add("write", lambda *_: self._update_dirty_hint())
 
         # Always start in Operating point mode (showing tv_op's first tab,
         # Dashboard) regardless of what was last saved -- a deliberate,
         # predictable launch state rather than resuming Scan mode.
         self._set_mode(self.mode_toggle.get())
-        self._snapshot_inputs()
-        self._highlight_active_preset()
-
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         if self._saved:
-            self.after(150, self._run)
+            self._snapshot_inputs()
+            self._highlight_active_preset()
+            if self._saved.get("_resume_run", True):
+                self.after(150, self._run_restored_session)
+            else:
+                self.status.configure(text="Restored inputs awaiting Run", text_color="#d98b00")
         else:
-            self.after(150, self._apply_preset, "DANTE")
+            self._new_machine()
+
+    def _run_restored_session(self):
+        # Loading a config or starting a new draft supersedes the startup inputs.
+        if self._config_revision == 0 and self.last_result is None:
+            self._run()
 
     # ------------------------------------------------------------------ rail
     def _build_rail(self):
@@ -561,16 +578,28 @@ class HIJassApp(ctk.CTk):
         row = 1
         presets = CollapsibleSection(rail, "Presets", expanded=True)
         presets.grid(row=row, column=0, sticky="ew", pady=4)
+        for column in range(4):
+            presets.body.grid_columnconfigure(column, weight=1, uniform="presets")
+        self.new_machine_btn = ctk.CTkButton(presets.body, text="NEW MACHINE", command=self._new_machine)
+        self.new_machine_btn.grid(row=0, column=0, columnspan=4, padx=3, pady=3, sticky="ew")
         self.preset_buttons: dict[str, ctk.CTkButton] = {}
-        for i, name in enumerate(self.PLASMA_PRESETS):
-            btn = ctk.CTkButton(
-                presets.body, text=name, width=70,
-                command=lambda n=name: self._apply_preset(n),
-            )
-            btn.grid(row=i // 3, column=i % 3, padx=3, pady=3, sticky="ew")
+        positions = (("DANTE", 1, 0, 2), ("JET", 1, 2, 2), ("ST40", 2, 0, 1),
+                     ("ITER", 2, 1, 1), ("T-15MD", 2, 2, 1), ("TCV", 2, 3, 1))
+        for name, line, column, span in positions:
+            btn = ctk.CTkButton(presets.body, text=name, width=62, command=lambda n=name: self._apply_preset(n))
+            btn.grid(row=line, column=column, columnspan=span, padx=3, pady=3, sticky="ew")
             self.preset_buttons[name] = btn
-        self._preset_fg_default = next(iter(self.preset_buttons.values())).cget("fg_color")
-        self._preset_hover_default = next(iter(self.preset_buttons.values())).cget("hover_color")
+        self._preset_fg_default = self.new_machine_btn.cget("fg_color")
+        self._preset_hover_default = self.new_machine_btn.cget("hover_color")
+        self.machine_name_var = ctk.StringVar(value=self.active_device)
+        ctk.CTkLabel(presets.body, text="Machine name", anchor="w").grid(
+            row=3, column=0, columnspan=2, padx=3, sticky="w")
+        ctk.CTkEntry(presets.body, textvariable=self.machine_name_var, width=100).grid(
+            row=3, column=2, columnspan=2, padx=3, pady=3, sticky="ew")
+        ctk.CTkButton(presets.body, text="Load config", command=self._load_config).grid(
+            row=4, column=0, columnspan=2, padx=3, pady=3, sticky="ew")
+        ctk.CTkButton(presets.body, text="Save config", command=self._save_config).grid(
+            row=4, column=2, columnspan=2, padx=3, pady=3, sticky="ew")
         row += 1
 
         plasma = CollapsibleSection(rail, "Plasma", expanded=True)
@@ -862,8 +891,12 @@ class HIJassApp(ctk.CTk):
         # its own accent colour (the same blue this app already uses for
         # "incoming"/injected quantities, e.g. the power-flow waterfall's
         # P_inj bar) so it reads as a different kind of action at a glance.
+        self.result_input_notice = ctk.CTkLabel(
+            container, text="Displayed results are from an earlier input configuration",
+            text_color=("#9a6400", "#eab74d"), anchor="w",
+        )
         export = ctk.CTkFrame(container, fg_color="transparent")
-        export.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        export.grid(row=2, column=0, sticky="ew", pady=(6, 0))
         ctk.CTkLabel(export, text="Export:").pack(side="left", padx=(4, 8))
         ctk.CTkButton(export, text="Summary PNG", width=110,
                       command=lambda: self._export_summary("png")).pack(side="left", padx=4)
@@ -873,7 +906,7 @@ class HIJassApp(ctk.CTk):
                       command=self._export_json).pack(side="left", padx=4)
 
         run_import = ctk.CTkFrame(container, fg_color="transparent")
-        run_import.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        run_import.grid(row=3, column=0, sticky="ew", pady=(4, 0))
         ctk.CTkLabel(run_import, text="Import:").pack(side="left", padx=(4, 8))
         ctk.CTkButton(run_import, text="Load run record (JSON)...", width=190,
                       fg_color="#3b6fb0", hover_color="#2f5a8f",
@@ -1251,18 +1284,22 @@ class HIJassApp(ctk.CTk):
         return [k for k, e in self.entries.items() if e.get() != self._applied_snapshot.get(k)]
 
     def _update_dirty_hint(self):
+        stale = self._refresh_result_input_notice()
         if self._running:
             return
         n = len(self._dirty_keys())
-        if n:
+        if stale:
+            self.status.configure(text="Inputs changed — press Run", text_color="#d98b00")
+        elif n:
             self.status.configure(text=f"{n} edited input(s) — press Run", text_color="#d98b00")
         elif (self.status.cget("text").endswith("press Run")
               or self.status.cget("text").startswith("Invalid: ")):
             self.status.configure(text="Ready", text_color="gray")
 
     def _highlight_active_preset(self):
-        for name, btn in self.preset_buttons.items():
-            active = name == self.active_device
+        self.machine_name_var.set(self.active_device)
+        for name, btn in [(None, self.new_machine_btn), *self.preset_buttons.items()]:
+            active = name == self._original_preset
             btn.configure(fg_color="#2f7d32" if active else self._preset_fg_default,
                           hover_color="#276b2a" if active else self._preset_hover_default)
 
@@ -1278,6 +1315,7 @@ class HIJassApp(ctk.CTk):
             self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
             return False
         self._snapshot_inputs()
+        self._running_input_state = self._input_state()
         self._running = True
         self.status.configure(text="Running…", text_color="gray")
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
@@ -1317,6 +1355,7 @@ class HIJassApp(ctk.CTk):
         self._configure_run_buttons(state="normal", text="▶  Run",
                                     fg_color=self._run_btn_fg, hover_color=self._run_btn_hover)
         if not result.ok:
+            self._running_input_state = None
             self.status.configure(text="Error — see Assumptions tab", text_color="#c0504d")
             self.assump_box.delete("1.0", "end")
             self.assump_box.insert("end", result.error)
@@ -1326,6 +1365,9 @@ class HIJassApp(ctk.CTk):
         if result is not self.last_result:
             self._current_cache = None
         self.last_result = result
+        if self._running_input_state is not None:
+            self._solved_input_state = self._running_input_state
+            self._running_input_state = None
         self.scan = result.scan
         op = result.op
         self.status.configure(
@@ -1346,6 +1388,8 @@ class HIJassApp(ctk.CTk):
                     parent=self)
         else:
             self._last_infeasible_key = None
+        if self._refresh_result_input_notice():
+            self.status.configure(text="Inputs changed — press Run", text_color="#d98b00")
         self._render_dashboard(result)
         for name in ("Deposition", "Power flow", "Profiles", "Fusion", "Scan", "Summary"):
             if name in self._built_tabs:
@@ -3134,8 +3178,255 @@ class HIJassApp(ctk.CTk):
         self._set_entry("aux.icrh_f_i", 0.5)
 
         self.active_device = name
+        self._original_preset = name
         self._highlight_active_preset()
         self._run()
+
+    # ------------------------------------------------ machine configuration
+    CONFIG_TYPE = "HI-FNS machine configuration"
+    CONFIG_VERSION = 1
+    CONFIG_UNITS = {
+        "length": "m", "density": "m^-3", "field": "T", "plasma_current": "MA",
+        "power": "MW", "beam_energy": "keV", "beam_energy_shares": "percent",
+        "angle": "deg", "time": "s", "rotation_velocity": "m/s",
+        "other_numeric_inputs": "dimensionless",
+    }
+
+    def _config_controls(self):
+        """Map each persistent selector to its rail variable and stable codes."""
+        controls = {
+            "confinement": ("confinement_var", CONFINEMENT_MODES),
+            "orbit_model": ("orbit_model_var", ORBIT_MODELS),
+            "cx_model": ("cx_model_var", CX_MODELS),
+            "rotation_model": ("rotation_model_var", ROTATION_MODELS),
+            "profile_averaging": ("profile_var", None),
+            "enable_equipartition": ("equip_var", None),
+            "alpha_heating": ("alpha_var", None),
+            "enable_orbit_loss": ("orbit_var", None),
+            "enable_beam_beam": ("beam_beam_var", None),
+            "cm_energy_correction": ("cm_energy_var", None),
+        }
+        for i in (0, 1):
+            controls[f"beam{i}_shine_through"] = (f"shine_var_{i}", SHINE_LABEL_TO_MODEL)
+            controls[f"beam{i}_co_current"] = (f"beam_dir_var_{i}", {"co": True, "counter": False})
+        return controls
+
+    def _rail_values(self):
+        return {key: entry.get() for key, entry in self.entries.items()}
+
+    def _input_state(self):
+        return (self._config_revision, self.active_device, self._rail_values(),
+                {key: getattr(self, attr).get() for key, (attr, _) in self._config_controls().items()})
+
+    def _on_machine_name(self, *_):
+        self.active_device = self.machine_name_var.get().strip() or "NEW MACHINE"
+        self._update_dirty_hint()
+
+    def _refresh_result_input_notice(self):
+        stale = self.last_result is not None and self._solved_input_state != self._input_state()
+        if stale and not self.result_input_notice.winfo_manager():
+            self.result_input_notice.grid(row=1, column=0, sticky="ew", padx=4)
+        elif not stale and self.result_input_notice.winfo_manager():
+            self.result_input_notice.grid_forget()
+        return stale
+
+    def _apply_config_inputs(self, entries, controls, name, preset):
+        self._config_revision += 1
+        for key, value in entries.items():
+            self._set_entry(key, value)
+        for key, (attr, _) in self._config_controls().items():
+            getattr(self, attr).set(controls[key])
+        self.active_device = name
+        self._original_preset = preset
+        self._highlight_active_preset()
+        self._snapshot_inputs()
+        self.status.configure(text="Configuration awaiting Run", text_color="#d98b00")
+
+    def _new_machine(self):
+        # Required HOT-JASS cells stay unset. The web app has no scan bounds,
+        # so retain the desktop's generic scan interval in this draft.
+        entries = dict.fromkeys(self.entries, "")
+        entries.update({
+            "plasma.elongation": 1.0, "plasma.triangularity": 0.0,
+            "plasma.effective_charge": 1.0, "plasma.centrepost_radius": -1.0,
+            "plasma.density_peaking": 1.0, "plasma.temp_peaking": 1.0,
+            "plasma.temp_peaking_i": -1.0, "plasma.hydrogen_fraction": 0.0,
+            "plasma.deuterium_fraction": 1.0, "plasma.tritium_fraction": 0.0,
+            "plasma.n_e_min": 1.0e19, "plasma.n_e_max": 1.5e20,
+            "plasma.q0": 1.0, "plasma.tauE_enhancement": 0.0, "plasma.delayed_loss_factor": 0.0,
+            "models.cx_loss_fraction": 0.0, "models.cx_n0_over_ne": 0.0, "models.cx_n0_lcfs_over_ne": 0.0,
+            "models.manual_v_phi_m_s": 0.0, "models.tau_phi_over_tauEi": 1.0, "models.f_alpha": 0.0,
+            "aux.p_ecrh_MW": 0.0, "aux.ecrh_f_e": 1.0, "aux.p_icrh_MW": 0.0,
+            "aux.icrh_f_e": 0.5, "aux.icrh_f_i": 0.5,
+        })
+        controls = {
+            "confinement": "Fixed tauE (input)", "orbit_model": "Large-aspect (q* rho_Li)",
+            "cx_model": "Manual fraction", "rotation_model": "Off", "profile_averaging": True,
+            "enable_equipartition": False, "alpha_heating": True, "enable_orbit_loss": True,
+            "enable_beam_beam": False, "cm_energy_correction": False,
+        }
+        for i in (0, 1):
+            # The reference builder falls back to 80 keV for an inactive beam.
+            # Tangent R remains an explicit draft field in the desktop rail.
+            defaults = {"species": "D", "power_MW": 0.0, "beam_energy_keV": 80.0, "tangent_Z_m": 0.0,
+                        "manual_shine_through_fraction": 0.0, **self.MODEL_PRESETS["defaults"]["beam"]}
+            defaults.update({key: share * 100 for (_, key), share in
+                             zip(BEAM_SHARE_FIELDS, DEFAULT_BEAM_ENERGY_FRACTIONS)})
+            entries.update({f"beam{i}.{key}": value for key, value in defaults.items()})
+            controls[f"beam{i}_shine_through"] = "Manual"
+            controls[f"beam{i}_co_current"] = "co"
+        self._apply_config_inputs(entries, controls, "NEW MACHINE", None)
+
+    def _config_document(self):
+        inputs = {}
+        for key, raw in self._rail_values().items():
+            section, field = key.split(".", 1)
+            value = raw.strip()
+            if not value:
+                parsed = None
+            elif field == "species":
+                parsed = value.upper()
+            else:
+                try:
+                    parsed = float(value)
+                except ValueError as exc:
+                    raise ValueError(f"{key} must be numeric or blank") from exc
+            inputs.setdefault(section, {})[field] = parsed
+        controls = {}
+        for key, (attr, codes) in self._config_controls().items():
+            selected = getattr(self, attr).get()
+            value = codes[selected] if codes is not None else selected
+            controls[key] = list(value) if isinstance(value, tuple) else value
+        document = {
+            "type": self.CONFIG_TYPE, "schema_version": self.CONFIG_VERSION,
+            "machine_name": self.active_device, "units": self.CONFIG_UNITS,
+            "inputs": inputs, "controls": controls,
+        }
+        if self._original_preset is not None:
+            document["original_preset"] = self._original_preset
+        return document
+
+    @staticmethod
+    def _require_config_keys(data, keys, context, optional=()):
+        if not isinstance(data, dict):
+            raise ValueError(f"{context} must be an object")
+        missing = set(keys) - data.keys()
+        unknown = data.keys() - set(keys) - set(optional)
+        if missing:
+            raise ValueError(f"{context} missing {', '.join(sorted(missing))}")
+        if unknown:
+            raise ValueError(f"{context} has unknown keys {', '.join(sorted(unknown))}")
+
+    def _decode_config(self, document):
+        """Validate the complete document and stage rail values before applying it."""
+        if not isinstance(document, dict) or document.get("type") != self.CONFIG_TYPE:
+            raise ValueError("Expected a versioned HI-FNS machine configuration")
+        version = document.get("schema_version")
+        if type(version) is not int or version != self.CONFIG_VERSION:
+            raise ValueError(f"Unsupported configuration schema version {version!r}")
+        self._require_config_keys(document, ("type", "schema_version", "machine_name", "units", "inputs", "controls"),
+                                  "Configuration", optional=("original_preset",))
+        name = document["machine_name"]
+        if not isinstance(name, str) or not name.strip() or any(c in name for c in "\r\n"):
+            raise ValueError("machine_name must be a non-empty single line")
+        preset = document.get("original_preset")
+        if preset is not None and (not isinstance(preset, str) or preset not in self.PLASMA_PRESETS):
+            raise ValueError("original_preset must name an existing HI-FNS preset")
+        if document["units"] != self.CONFIG_UNITS:
+            raise ValueError("Unsupported configuration units")
+
+        groups = {}
+        for key in self.entries:
+            section, field = key.split(".", 1)
+            groups.setdefault(section, set()).add(field)
+        inputs = document["inputs"]
+        self._require_config_keys(inputs, groups, "inputs")
+        entries = {}
+        for section, fields in groups.items():
+            self._require_config_keys(inputs[section], fields, f"inputs.{section}")
+            for field, value in inputs[section].items():
+                key = f"{section}.{field}"
+                if value is None:
+                    entries[key] = ""
+                elif field == "species":
+                    if value not in ("H", "D", "T"):
+                        raise ValueError(f"{key} must be H, D, T or null")
+                    entries[key] = value
+                else:
+                    if type(value) not in (int, float) or not math.isfinite(value):
+                        raise ValueError(f"{key} must be a finite number or null")
+                    entries[key] = str(value)
+
+        controls = {}
+        bindings = self._config_controls()
+        self._require_config_keys(document["controls"], bindings, "controls")
+        for key, (_, codes) in bindings.items():
+            value = document["controls"][key]
+            if codes is None:
+                if type(value) is not bool:
+                    raise ValueError(f"controls.{key} must be true or false")
+                controls[key] = value
+                continue
+            label = next((text for text, code in codes.items()
+                          if value == (list(code) if isinstance(code, tuple) else code)
+                          and (type(code) is not bool or type(value) is bool)), None)
+            if label is None:
+                raise ValueError(f"Unsupported controls.{key}: {value!r}")
+            controls[key] = label
+
+        if all(entries.values()):
+            # Test complete configurations through the same mapping and
+            # validation as Run, with an isolated rail and no solver call.
+            staged = SimpleNamespace(
+                MODEL_PRESETS=self.MODEL_PRESETS, PLASMA_FIELDS=self.PLASMA_FIELDS,
+                entries={key: SimpleNamespace(get=lambda value=value: value) for key, value in entries.items()})
+            for key, (attr, _) in bindings.items():
+                setattr(staged, attr, SimpleNamespace(get=lambda value=controls[key]: value))
+            errors = HIJassApp._apply_inputs(staged, HotJassModel())
+            if errors:
+                raise ValueError(", ".join(errors))
+        return entries, controls, name.strip(), preset
+
+    def _save_config(self):
+        try:
+            document = self._config_document()
+            self._decode_config(document)
+        except (ValueError, OverflowError, KeyError) as exc:
+            self.status.configure(text=f"Config not saved: {exc}", text_color="#c0504d", wraplength=340)
+            return
+        path = filedialog.asksaveasfilename(
+            title="Save machine inputs (JSON)", defaultextension=".json",
+            filetypes=[("JSON file", "*.json")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                                  encoding="utf-8")
+        except OSError as exc:
+            self.status.configure(text=f"Config not saved: {exc}", text_color="#c0504d", wraplength=340)
+            return
+        self.status.configure(text=f"Saved inputs to {Path(path).name}", text_color="gray", wraplength=340)
+
+    @staticmethod
+    def _unique_config_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"Duplicate configuration key {key!r}")
+            result[key] = value
+        return result
+
+    def _load_config(self):
+        path = filedialog.askopenfilename(title="Load machine inputs (JSON)", filetypes=[("JSON file", "*.json")])
+        if not path:
+            return
+        try:
+            document = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=self._unique_config_object)
+            staged = self._decode_config(document)
+        except (OSError, ValueError, OverflowError) as exc:
+            self.status.configure(text=f"Config not loaded: {exc}", text_color="#c0504d", wraplength=340)
+            return
+        self._apply_config_inputs(*staged)
 
     # --------------------------------------------------------------- export
     def _export_summary(self, kind: str):
@@ -3289,6 +3580,7 @@ class HIJassApp(ctk.CTk):
             getattr(self, f"beam_dir_var_{i}").set("co" if beam.get("co_current", True) else "counter")
 
         self.active_device = record.get("device", "custom")
+        self._original_preset = self.active_device if self.active_device in self.PLASMA_PRESETS else None
         self._highlight_active_preset()
         if self._run():
             self.status.configure(text=f"Loaded {Path(path).name}", text_color="gray")
@@ -3306,12 +3598,13 @@ class HIJassApp(ctk.CTk):
     # -------------------------------------------------------------- settings
     def _load_settings(self) -> dict:
         try:
-            return json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            return saved if isinstance(saved, dict) else {}
         except Exception:
             return {}
 
     def _save_settings(self):
-        data = {key: entry.get() for key, entry in self.entries.items()}
+        data = self._rail_values()
         data["_mode"] = self.mode_toggle.get()
         data["_ui_scale"] = UI_SCALES[self._ui_scale_idx]
         data["_confinement"] = self.confinement_var.get()
@@ -3325,6 +3618,8 @@ class HIJassApp(ctk.CTk):
         data["_beam_beam"] = bool(self.beam_beam_var.get())
         data["_cm_energy_correction"] = bool(self.cm_energy_var.get())
         data["_active_device"] = self.active_device
+        data["_original_preset"] = self._original_preset
+        data["_resume_run"] = self._solved_input_state == self._input_state()
         for beam_index in (0, 1):
             data[f"beam{beam_index}._shine"] = getattr(self, f"shine_var_{beam_index}").get()
             data[f"beam{beam_index}._dir"] = getattr(self, f"beam_dir_var_{beam_index}").get()
