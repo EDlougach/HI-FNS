@@ -397,7 +397,8 @@ class HIJassApp(ctk.CTk):
         "P_e, P_i, Pi_e, Q": ["P_e", "P_i", "Pi_e", "Q"],
         "n_D, n_T, n_b": ["n_D", "n_T", "n_b"],
         "Pf_tot, Pf_th, Pf_b, Pf_bb": ["Pf_tot", "Pf_th", "Pf_b", "Pf_bb"],
-        "P_shine, P_orbit, P_cx, P_lost": ["P_shine-through", "P_orbit", "P_cx", "P_lost"],
+        "NBI loss channels": ["P_shine-through", "P_orbit", "P_cx", "P_delayed"],
+        "Total NBI loss": ["P_lost_total"],
         "Y_beam, Y_thermal, Y_bb, Y_full": ["Y_neutron_b", "Y_neutron_th", "Y_neutron_bb", "Y_neutron"],
         "<E_fast>": ["E_fast"],
         "tau_S, tauE_e, tauE_i, tau_IE": ["tau_S", "tauE_e", "tauE_i", "tau_IE"],
@@ -413,7 +414,8 @@ class HIJassApp(ctk.CTk):
         "Pₑ, Pᵢ, Pᵢₑ, Q": "P_e, P_i, Pi_e, Q",
         "nᴅ, nₜ, nᵦ": "n_D, n_T, n_b",
         "Pƒ,tot, Pƒ,th, Pƒ,b, Pƒ,bb": "Pf_tot, Pf_th, Pf_b, Pf_bb",
-        "P_shine, P_orbit, P_cx, P_lost": "P_shine, P_orbit, P_cx, P_lost",
+        "NBI loss channels": "NBI loss channels",
+        "Total NBI loss": "Total NBI loss",
         "Y_beam, Y_thermal, Y_bb, Y_full": "Y_beam, Y_thermal, Y_bb, Y_full",
         "⟨Efast⟩": "<E_fast>",
         "τS, τE,e, τE,i, τIE": "tau_S, tauE_e, tauE_i, tau_IE",
@@ -425,7 +427,7 @@ class HIJassApp(ctk.CTk):
         "Te": "keV", "Ti": "keV", "P_e": "MW", "P_i": "MW", "Pi_e": "MW",
         "P_shine-through": "MW", "n_D": "m^-3", "n_T": "m^-3", "n_b": "m^-3",
         "Pf_tot": "MW", "Pf_th": "MW", "Pf_b": "MW", "Pf_bb": "MW", "P_useful": "MW", "Q": "1",
-        "P_orbit": "MW", "P_cx": "MW", "P_lost": "MW",
+        "P_orbit": "MW", "P_cx": "MW", "P_delayed": "MW", "P_lost_total": "MW",
         "Y_neutron_b": "1/s", "Y_neutron_th": "1/s", "Y_neutron_bb": "1/s", "Y_neutron": "1/s",
         "E_fast": "keV",
         "tau_S": "s", "tauE_e": "s", "tauE_i": "s", "tau_IE": "s", "R": "1",
@@ -441,7 +443,8 @@ class HIJassApp(ctk.CTk):
         "n_D": r"$n_D$", "n_T": r"$n_T$", "n_b": r"$n_{b0}$",
         "Pf_tot": r"$P_{f,tot}$", "Pf_th": r"$P_{f,th}$", "Pf_b": r"$P_{f,b}$", "Pf_bb": r"$P_{f,bb}$",
         "P_useful": r"$P_{useful}$", "Q": r"$Q$",
-        "P_orbit": r"$P_{orbit}$", "P_cx": r"$P_{cx}$", "P_lost": r"$P_{lost}$",
+        "P_orbit": r"$P_{prompt}$", "P_cx": r"$P_{cx}$",
+        "P_delayed": r"$P_{delayed}$", "P_lost_total": r"$P_{lost,total}$",
         "Y_neutron_b": r"$Y_{n,beam}$", "Y_neutron_th": r"$Y_{n,th}$",
         "Y_neutron_bb": r"$Y_{n,bb}$", "Y_neutron": r"$Y_{n,full}$",
         "E_fast": r"$\langle E_{fast}\rangle$", "tau_S": r"$\tau_S$",
@@ -465,7 +468,10 @@ class HIJassApp(ctk.CTk):
         ("P charge-exchange loss [MW]", "P_cx"),
         ("  NBI-1  CX: f_cx,P / f_cx,N / gamma_cx", "cx1"),
         ("  NBI-2  CX: f_cx,P / f_cx,N / gamma_cx", "cx2"),
-        ("P useful (to plasma) [MW]", "P_useful"),
+        ("P useful at fast-ion birth [MW]", "P_useful"),
+        ("P delayed orbit loss [MW]", "P_delayed"),
+        ("  NBI-1 birth / delayed / e+i [MW]", "nbi_balance1"),
+        ("  NBI-2 birth / delayed / e+i [MW]", "nbi_balance2"),
         ("  -> electrons P_e [MW]", "P_e"), ("  -> ions P_i [MW]", "P_i"),
         ("P_ei equipartition (e->i) [MW]", "P_ei"),
         ("P_alpha self-heating [MW]", "P_alpha"),
@@ -677,13 +683,22 @@ class HIJassApp(ctk.CTk):
         ], start_row=7)
         ctk.CTkLabel(losses.body, text="Assumed input to orbit and current models", anchor="w").grid(
             row=8, column=0, columnspan=2, padx=8, sticky="w")
+        defaults = self.MODEL_PRESETS["defaults"]["plasma"]
+        self._add_entries(losses.body, "plasma", [
+            ("Delayed orbit loss k", "delayed_loss_factor", defaults["delayed_loss_factor"]),
+        ], start_row=9)
+        self.delayed_loss_note = ctk.CTkLabel(losses.body, anchor="w", text="")
+        self.delayed_loss_note.grid(row=10, column=0, columnspan=2, padx=8, sticky="w")
+        self._delayed_loss_text_color = self.entries["plasma.delayed_loss_factor"].cget("text_color")
+        self.orbit_var.trace_add("write", self._sync_delayed_loss)
+        self._sync_delayed_loss()
         ctk.CTkLabel(losses.body, text="CX-loss model", anchor="w").grid(
-            row=9, column=0, padx=8, pady=4, sticky="w")
+            row=11, column=0, padx=8, pady=4, sticky="w")
         self.cx_model_var = ctk.StringVar(
             value=self._saved.get("_cx_model", "Manual fraction"))
         ctk.CTkOptionMenu(
             losses.body, values=list(CX_MODELS), variable=self.cx_model_var,
-        ).grid(row=9, column=1, padx=8, pady=4, sticky="ew")
+        ).grid(row=11, column=1, padx=8, pady=4, sticky="ew")
         self._add_entries(losses.body, "models", [
             ("CX loss fraction (0-1)", "cx_loss_fraction",
              self._saved.get("models.cx_loss_fraction", 0.1)),
@@ -691,24 +706,32 @@ class HIJassApp(ctk.CTk):
              self._saved.get("models.cx_n0_over_ne", 1.0e-5)),
             ("CX: n0_LCFS/ne (penetration)", "cx_n0_lcfs_over_ne",
              self._saved.get("models.cx_n0_lcfs_over_ne", 0.02)),
-        ], start_row=10)
+        ], start_row=12)
         ctk.CTkLabel(losses.body, text="Rotation model", anchor="w").grid(
-            row=13, column=0, padx=8, pady=4, sticky="w")
+            row=15, column=0, padx=8, pady=4, sticky="w")
         self.rotation_model_var = ctk.StringVar(
             value=self._saved.get("_rotation_model", "Off"))
         ctk.CTkOptionMenu(
             losses.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
-        ).grid(row=13, column=1, padx=8, pady=4, sticky="ew")
+        ).grid(row=15, column=1, padx=8, pady=4, sticky="ew")
         self._add_entries(losses.body, "models", [
             ("v_phi manual [m/s] (+=co)", "manual_v_phi_m_s",
              self._saved.get("models.manual_v_phi_m_s", 0.0)),
             ("tau_phi / tauE,i (mom. balance)", "tau_phi_over_tauEi",
              self._saved.get("models.tau_phi_over_tauEi", 1.0)),
-        ], start_row=14)
+        ], start_row=16)
         self.beam_beam_var = ctk.BooleanVar(value=self._saved.get("_beam_beam", False))
         ctk.CTkCheckBox(
             losses.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
-        ).grid(row=16, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=18, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        self.cm_energy_var = ctk.BooleanVar(
+            value=self._saved.get("_cm_energy_correction", defaults["cm_energy_correction"]))
+        ctk.CTkCheckBox(
+            losses.body, text="Centre-of-mass beam cross-sections", variable=self.cm_energy_var,
+        ).grid(row=19, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ctk.CTkLabel(losses.body, text="D–T / D–D beam-target and enabled beam–beam fusion",
+                     wraplength=306, justify="left", anchor="w").grid(
+            row=20, column=0, columnspan=2, padx=8, sticky="w")
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -762,6 +785,13 @@ class HIJassApp(ctk.CTk):
         multiplier = f"{1.0 + h:.4g}" if -0.5 <= h <= 1.5 else "—"
         suffix = " (inactive with fixed confinement)" if fixed else ""
         self.confinement_multiplier.configure(text=f"H = 1 + h = {multiplier}{suffix}")
+
+    def _sync_delayed_loss(self, *_):
+        entry = self.entries["plasma.delayed_loss_factor"]
+        active = self.orbit_var.get()
+        entry.configure(text_color=self._delayed_loss_text_color if active else ("gray42", "gray58"))
+        self.delayed_loss_note.configure(text=(
+            "0 = off, 1 = nominal, above 1 = enhanced" if active else "Inactive while first-orbit losses are off"))
 
     # --------------------------------------------------------------- results
     def _build_results(self):
@@ -1057,6 +1087,7 @@ class HIJassApp(ctk.CTk):
         for label, field, low, high in (
             ("Confinement enhancement h", "tauE_enhancement", -0.5, 1.5),
             ("Assumed q0", "q0", 0.3, 20.0),
+            ("Delayed orbit loss k", "delayed_loss_factor", 0.0, 3.0),
         ):
             try:
                 value = float(self.entries[f"plasma.{field}"].get())
@@ -1104,6 +1135,7 @@ class HIJassApp(ctk.CTk):
         except ValueError:
             errors.append("tau_phi / tauE,i")
         plasma.enable_beam_beam = bool(self.beam_beam_var.get())
+        plasma.cm_energy_correction = bool(self.cm_energy_var.get())
 
         for label, field, clamp01 in (
             ("P_ECRH", "p_ecrh_MW", False), ("ECRH f_e", "ecrh_f_e", True),
@@ -1213,6 +1245,11 @@ class HIJassApp(ctk.CTk):
     def _worker(self, model, device):
         try:
             scan = model.density_scan()
+            # v0.9.0 exports useful birth power and net heating for the scan.
+            # Their balance gives the delayed loss without a second solve.
+            delayed = scan["P_useful"] - (scan["P_e"] + scan["P_i"])
+            scan["P_delayed"] = np.where(np.abs(delayed) < 1e-12, 0.0, delayed)
+            scan["P_lost_total"] = scan["P_lost"] + scan["P_delayed"]
             op = model.operating_point()
             summary = model.summary()
             result = Result(
@@ -1313,42 +1350,65 @@ class HIJassApp(ctk.CTk):
         post_orbit = captured * (1.0 - orbit_loss)
         return beam.power_MW, captured, post_orbit, post_orbit * (1.0 - cx_loss)
 
-    def _beamline_loss_fractions(self, op, components):
-        """Power-weighted shine-through, orbit and CX fractions by physical beamline."""
-        stages = [[] for _ in self.model.beams]
-        for index, (line, beam) in enumerate(components):
-            stages[line].append(self._component_power_stages(op, beam, index))
-        losses = []
+    def _component_delayed_mw(self, result, index, birth_mw):
+        op = result.op
+        if not op.feasible:
+            return None
+        p = result.model.plasma
+        if birth_mw == 0.0 or not p.enable_orbit_loss or p.delayed_loss_factor == 0.0:
+            return 0.0
+        if index >= len(op.f_delayed_loss) or not self._available(op.f_delayed_loss[index]):
+            return None
+        return birth_mw * op.f_delayed_loss[index]
+
+    def _beamline_power_stages(self, result):
+        """Injected, captured, post-prompt, birth and delayed MW grouped by beamline."""
+        stages = [[] for _ in result.model.beams]
+        for index, (line, beam) in enumerate(result.model.beam_components()):
+            stages[line].append((index, self._component_power_stages(result.op, beam, index)))
+        balances = []
         for rows in stages:
-            if not rows or any(row is None for row in rows):
-                losses.append((None, None, None))
+            if not rows or any(power is None for _, power in rows):
+                balances.append(None)
                 continue
-            powers = np.sum(rows, axis=0)
-            losses.append(tuple((upstream - downstream) / upstream if upstream > 0.0 else None
-                                for upstream, downstream in zip(powers[:-1], powers[1:])))
-        return losses
+            powers = np.sum([power for _, power in rows], axis=0)
+            delayed = [self._component_delayed_mw(result, index, power[-1]) for index, power in rows]
+            balances.append((*powers, sum(delayed) if self._available(*delayed) else None))
+        return balances
+
+    @staticmethod
+    def _beamline_loss_fractions(stages):
+        """Power-weighted shine-through, prompt orbit and CX fractions."""
+        return [
+            tuple((upstream - downstream) / upstream if upstream > 0.0 else None
+                  for upstream, downstream in zip(row[:3], row[1:4]))
+            if row is not None else (None, None, None)
+            for row in stages
+        ]
 
     def _render_dashboard(self, result: Result):
         op = result.op
         mw = 1.0e-6
         total_injected = op.P_NB_total_w
+        delayed = op.P_delayed_loss_w if op.feasible else None
         losses = {"shine-through": op.P_shine_w, "first-orbit": op.P_orbit_loss_w,
-                  "charge-exchange": op.P_cx_loss_w}
+                  "charge-exchange": op.P_cx_loss_w, "delayed orbit": delayed}
         dominant = "N/A"
         if self._available(total_injected, *losses.values()) and total_injected > 0.0:
             name = max(losses, key=losses.get)
             lost = losses[name]
             dominant = f"{name}: {lost * mw:.2f} MW ({100.0 * lost / total_injected:.0f}% of P_NB)"
 
-        plasma = self.model.plasma
+        plasma = result.model.plasma
         a = plasma.minor_radius
         orbit_model = plasma.orbit_model
         st_orbit = orbit_model in ("st_meanshift", "st_pitch")
         cx_mode = getattr(plasma, "cx_model", "manual_fraction")
         orb = {}
         cx = {}
-        components = self.model.beam_components()
-        for i, (_, f_orb, f_p) in enumerate(self._beamline_loss_fractions(op, components)):
+        components = result.model.beam_components()
+        line_stages = self._beamline_power_stages(result)
+        for i, (_, f_orb, f_p) in enumerate(self._beamline_loss_fractions(line_stages)):
             rows = [(index, beam) for index, (line, beam) in enumerate(components) if line == i]
             orb[f"orb{i + 1}"] = f"f_orbit={self._fmt(f_orb)}"
             cx[f"cx{i + 1}"] = f"f_cx,P={self._fmt(f_p)}"
@@ -1402,7 +1462,7 @@ class HIJassApp(ctk.CTk):
                 Ip_MA, plasma.toroidal_field, plasma.major_radius, a, plasma.elongation)
             q_star_label = f"{q_star:.2f}  (large-aspect cylindrical form)"
 
-        prof_on = getattr(self.model.plasma, "profile_averaging", False)
+        prof_on = getattr(result.model.plasma, "profile_averaging", False)
         te0 = op.Te0_keV if prof_on else op.Te_keV
         ti0 = op.Ti0_keV if prof_on else op.Ti_keV
 
@@ -1420,7 +1480,7 @@ class HIJassApp(ctk.CTk):
             extra = f",  T_NBI={op.torque_total_Nm:.3f} N*m" if rotation_mode == "momentum_balance" else ""
             v_phi_label = f"{op.v_phi_m_s / 1e3:+.2f} km/s  (M={mach:+.2f}, c_s~{cs / 1e3:.1f} km/s){extra}"
 
-        heating = (op.P_useful_w, op.P_alpha_w, op.P_aux_e_w, op.P_aux_i_w)
+        heating = (op.P_e_w, op.P_i_w, op.P_alpha_w, op.P_aux_e_w, op.P_aux_i_w)
         confinement = self._confinement_label(plasma)
         values = {
             "field_current": (f"{plasma.bt_sign * plasma.toroidal_field:+.3g} / "
@@ -1438,10 +1498,11 @@ class HIJassApp(ctk.CTk):
             "P_NB": self._fmt(total_injected, scale=mw), "P_shine": self._fmt(op.P_shine_w, scale=mw),
             "P_capt": self._fmt(op.P_capt_w, scale=mw), "P_orbit": self._fmt(op.P_orbit_loss_w, scale=mw),
             "P_cx": self._fmt(op.P_cx_loss_w, scale=mw), "P_useful": self._fmt(op.P_useful_w, scale=mw),
+            "P_delayed": self._fmt(delayed, scale=mw),
             "cx1": cx.get("cx1", "-"), "cx2": cx.get("cx2", "-"),
             "P_e": self._fmt(op.P_e_w, scale=mw), "P_i": self._fmt(op.P_i_w, scale=mw),
-            "P_ei": self._fmt(op.P_ei_w, scale=mw) if self.model.plasma.enable_equipartition else "off",
-            "P_alpha": self._fmt(op.P_alpha_w, scale=mw) if self.model.plasma.alpha_heating else "off",
+            "P_ei": self._fmt(op.P_ei_w, scale=mw) if result.model.plasma.enable_equipartition else "off",
+            "P_alpha": self._fmt(op.P_alpha_w, scale=mw) if result.model.plasma.alpha_heating else "off",
             "p_ecrh": (f"{plasma.p_ecrh_MW * plasma.ecrh_f_e:.2f} / "
                        f"{plasma.p_ecrh_MW * (1.0 - plasma.ecrh_f_e):.2f}   (of {plasma.p_ecrh_MW:.2f})"
                        if plasma.p_ecrh_MW > 0 else "off"),
@@ -1469,6 +1530,13 @@ class HIJassApp(ctk.CTk):
             for key in ("Te", "Ti", "T0", "nb0", "P_e", "P_i", "P_ei", "P_alpha",
                         "P_heat", "Pf_tot", "Pf_dt", "Pf_dd", "Y_n", "Q", "E_fast", "beta_t", "v_phi"):
                 values[key] = "N/A"
+        for i, row in enumerate(line_stages, 1):
+            if row is None:
+                values[f"nbi_balance{i}"] = "N/A"
+            else:
+                birth, late = row[-2:]
+                net = birth - late if late is not None else None
+                values[f"nbi_balance{i}"] = " / ".join(self._fmt(value) for value in (birth, late, net))
         for key, text in values.items():
             self.dash_values[key].configure(text=text, text_color=("gray10", "gray90"))
         if f_gw > 1.0:
@@ -1485,7 +1553,7 @@ class HIJassApp(ctk.CTk):
         v = {
             "P_inj": op.P_NB_total_w, "shine": op.P_shine_w,
             "orbit": op.P_orbit_loss_w, "cx": op.P_cx_loss_w,
-            "P_use": op.P_useful_w, "P_e": op.P_e_w, "P_i": op.P_i_w,
+            "P_use": op.P_useful_w, "P_e": op.P_e_w, "P_i": op.P_i_w, "delayed": op.P_delayed_loss_w,
         }
         view = self.pf_view_var.get()
         fig = self.pf_fig
@@ -1503,8 +1571,10 @@ class HIJassApp(ctk.CTk):
             self._pf_sankey(fig.add_subplot(gs[1, :]), v)
         else:
             drawers.get(view, self._pf_waterfall)(fig.add_subplot(111), v)
-        closure = v["P_inj"] - (v["shine"] + v["orbit"] + v["cx"] + v["P_e"] + v["P_i"])
-        fig.suptitle(f"NBI power-flow audit   (closure error {closure:+.3f} MW)", fontsize=11)
+        closure = v["P_inj"] - sum(v[key] for key in ("shine", "orbit", "cx", "delayed", "P_e", "P_i"))
+        birth_closure = v["P_use"] - sum(v[key] for key in ("delayed", "P_e", "P_i"))
+        fig.suptitle(f"NBI power-flow audit   (injected / birth closure errors "
+                     f"{closure:+.3g} / {birth_closure:+.3g} MW)", fontsize=11)
         self.pf_canvas.draw_idle()
 
     @staticmethod
@@ -1517,11 +1587,13 @@ class HIJassApp(ctk.CTk):
             (P_inj - shine - orbit, orbit, "#c0504d"),
             (P_use, cx, "#c0504d"),
             (0.0, P_use, "#4f9d5d"),
-            (0.0, P_e, "#3fa7a7"),
-            (0.0, P_i, "#e0913a"),
         ]
-        labels = ["$P_{inj}$", "shine-\nthrough", "first-\norbit", "CX\nloss",
-                  "$P_{useful}$", "electrons", "ions"]
+        labels = ["$P_{inj}$", "shine-\nthrough", "first-\norbit", "CX\nloss", "$P_{useful}$"]
+        if v["delayed"] > 0.0:
+            bars.append((P_use - v["delayed"], v["delayed"], "#8f2d2a"))
+            labels.append("delayed\nloss")
+        bars += [(0.0, P_e, "#3fa7a7"), (0.0, P_i, "#e0913a")]
+        labels += ["electrons", "ions"]
         for i, (bottom, height, color) in enumerate(bars):
             ax.bar(i, max(height, 0.0), bottom=bottom, width=0.62, color=color,
                    edgecolor="black", linewidth=0.5)
@@ -1538,9 +1610,9 @@ class HIJassApp(ctk.CTk):
     @staticmethod
     def _pf_pie(ax, v):
         P_inj = v["P_inj"]
-        wedges = [v["shine"], v["orbit"], v["cx"], v["P_e"], v["P_i"]]
-        names = ["shine-through", "orbit loss", "CX loss", "electrons", "ions"]
-        colors = ["#c0504d", "#b03a37", "#d98b88", "#3fa7a7", "#e0913a"]
+        wedges = [v["shine"], v["orbit"], v["cx"], v["delayed"], v["P_e"], v["P_i"]]
+        names = ["shine-through", "first-orbit", "CX loss", "delayed orbit", "electrons", "ions"]
+        colors = ["#c0504d", "#b03a37", "#d98b88", "#8f2d2a", "#3fa7a7", "#e0913a"]
         keep = [(w, n, c) for w, n, c in zip(wedges, names, colors) if w > 1e-9]
         if keep:
             ws, ns, cs = zip(*keep)
@@ -1562,11 +1634,10 @@ class HIJassApp(ctk.CTk):
             ax.text(0.5, 0.5, "no injected power", ha="center", va="center", fontsize=9)
             return
         raw = [("shine-through", v["shine"], 1), ("first-orbit", v["orbit"], 1),
-               ("CX loss", v["cx"], 1), ("electrons", v["P_e"], 0), ("ions", v["P_i"], -1)]
-        outs = [(n, w, o) for n, w, o in raw if w > 1e-3 * P_inj]
-        resid = P_inj - sum(w for _, w, _ in outs)
-        if abs(resid) > 1e-3 * P_inj:
-            outs.append(("closure", resid, -1))
+               ("CX loss", v["cx"], 1), ("electrons", v["P_e"], 0),
+               ("delayed orbit", v["delayed"], -1), ("ions", v["P_i"], -1)]
+        tolerance = max(1e-9, 1e-6 * P_inj)
+        outs = [(n, w, o) for n, w, o in raw if w > tolerance]
         flows = [P_inj] + [-w for _, w, _ in outs]
         labels = ["$P_{inj}$"] + [name for name, _, _ in outs]
         orientations = [0] + [o for _, _, o in outs]
@@ -1577,7 +1648,7 @@ class HIJassApp(ctk.CTk):
             up += o == 1
         try:
             sankey = Sankey(ax=ax, unit=" MW", format="%.2f", scale=1.0 / P_inj,
-                            gap=0.5, radius=0.08, shoulder=0.03)
+                            gap=0.5, radius=0.08, shoulder=0.03, tolerance=tolerance)
             sankey.add(flows=flows, orientations=orientations, pathlengths=pathlengths,
                        facecolor="#3b6fb0", edgecolor="black", lw=0.6)
             # Use the Sankey's extents directly. finish() selects datalim
@@ -1737,7 +1808,7 @@ class HIJassApp(ctk.CTk):
         colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
         chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
         components = model.beam_components()
-        line_losses = self._beamline_loss_fractions(op, components)
+        line_losses = self._beamline_loss_fractions(self._beamline_power_stages(result))
 
         # (1) beam geometry, torus top view --------------------------------
         ax = fig.add_subplot(221)
@@ -1893,7 +1964,9 @@ class HIJassApp(ctk.CTk):
         ax.set_xlabel("E [keV]")
         ax.set_ylabel(r"$f(E)$ [$\mathrm{m}^{-3}\,\mathrm{keV}^{-1}$]")
         ax.set_ylim(bottom=0.0)
-        ax.set_title("Component slowing-down spectra (0-D estimate)", fontsize=10)
+        spectra_title = ("Component spectra (pre-delayed-loss estimate)" if op.beam_tau_ratio_profiles
+                         else "Component slowing-down spectra (0-D estimate)")
+        ax.set_title(spectra_title, fontsize=10)
         ax.grid(alpha=0.2)
         if not spectra_available:
             self._unavailable_plot(ax, "Slowing-down spectra")
@@ -2055,7 +2128,7 @@ class HIJassApp(ctk.CTk):
                            "Send feedback.")).grid(row=row, column=0, sticky="w", padx=6, pady=(12, 4))
 
     def _render_profiles(self, result: Result):
-        model = self.model
+        model = result.model
         op = result.op
         plasma = model.plasma
         rho = model.rho_grid()
@@ -2174,13 +2247,19 @@ class HIJassApp(ctk.CTk):
 
         # Use the solver's local D-T and D-D profiles when available.
         ax_pf = fig.add_subplot(246)
+        fusion_title = "Fusion density"
         if (len(op.rho_profile) > 1
                 and len(op.rho_profile) == len(op.pf_thermal_profile_wm3) == len(op.pf_beam_profile_wm3)):
             rho_pf = np.asarray(op.rho_profile)
             th_total = np.asarray(op.pf_thermal_profile_wm3)
             bt_total = np.asarray(op.pf_beam_profile_wm3)
+        elif not prof_on:
+            rho_pf = rho
+            th_total = np.full_like(rho, (op.pf_thermal_w + op.pf_dd_thermal_w) / result.volume_m3)
+            bt_total = np.full_like(rho, (op.pf_beam_w + op.pf_dd_beam_w) / result.volume_m3)
         else:
-            # Reconstruct a local estimate when the solve has no spatial profiles.
+            # Reconstruct a local estimate if a shaped solve lacks exported profiles.
+            fusion_title = "Fusion density (reconstructed)"
             rho_pf = rho
             pk_n = 1.0 + 2.0 * max(plasma.density_peaking, 0.0) if prof_on else 1.0
             nD0_axis = op.nD0_m3 * pk_n
@@ -2208,13 +2287,15 @@ class HIJassApp(ctk.CTk):
                 nb0_axis = p_use * tau_s0 / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
                 target_n = nT0_axis if sp == "D" else nD0_axis
                 bt_total += physics.beam_target_power_density_profile(
-                    rho, nb0_axis, target_n, te_c, eb, sp, ne_axis, sh_n, p_te)
+                    rho, nb0_axis, target_n, te_c, eb, sp, ne_axis, sh_n, p_te,
+                    cm_energy=plasma.cm_energy_correction)
                 if sp == "D" and nD0_axis > 0.0:
                     bt_total += physics.beam_target_dd_power_density_profile(
-                        rho, nb0_axis, nD0_axis, te_c, eb, ne_axis, sh_n, p_te)
+                        rho, nb0_axis, nD0_axis, te_c, eb, ne_axis, sh_n, p_te,
+                        cm_energy=plasma.cm_energy_correction)
         ax_pf.plot(rho_pf, th_total / 1e3, label="thermal")
         ax_pf.plot(rho_pf, bt_total / 1e3, label="beam-plasma")
-        ax_pf.set(title="Fusion density",
+        ax_pf.set(title=fusion_title,
                   xlabel=r"$\rho$", ylabel=r"$P_{fus}$ [kW/m$^3$]")
         ax_pf.grid(alpha=0.3)
         ax_pf.legend(fontsize=7)
@@ -2341,7 +2422,7 @@ class HIJassApp(ctk.CTk):
 
     def _render_summary(self, result: Result):
         scan = result.scan
-        plasma = self.model.plasma
+        plasma = result.model.plasma
         fig = self.sum_fig
         fig.clear()
         grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 1.65))
@@ -2360,9 +2441,10 @@ class HIJassApp(ctk.CTk):
                                          ax.plot(density_axis, scan["P_i"], label=r"$P_i$"))),
             ("Q = P_fus / P_NB", lambda ax: ax.plot(density_axis, scan["Q"])),
             ("Losses [MW]", lambda ax: (ax.plot(density_axis, scan["P_shine-through"], label=r"$P_{shine}$"),
-                                        ax.plot(density_axis, scan["P_orbit"], label=r"$P_{orbit}$"),
+                                        ax.plot(density_axis, scan["P_orbit"], label=r"$P_{prompt}$"),
                                         ax.plot(density_axis, scan["P_cx"], label=r"$P_{cx}$"),
-                                        ax.plot(density_axis, scan["P_lost"], label=r"$P_{lost}$", color="k"))),
+                                        ax.plot(density_axis, scan["P_delayed"], label=r"$P_{delayed}$"),
+                                        ax.plot(density_axis, scan["P_lost_total"], label=r"$P_{lost,total}$", color="k"))),
             (r"Species n [$\mathrm{m}^{-3}$]", lambda ax: (ax.plot(density_axis, scan["n_D"], label=r"$n_D$"),
                                                            ax.plot(density_axis, scan["n_T"], label=r"$n_T$"),
                                                            ax.plot(density_axis, scan["n_b"], label=r"$n_b$"))),
@@ -2407,6 +2489,13 @@ class HIJassApp(ctk.CTk):
         self.sum_canvas.draw_idle()
 
     # --------------------------------------------------------------- helpers
+    @staticmethod
+    def _delayed_loss_label(plasma):
+        k = plasma.delayed_loss_factor
+        if not plasma.enable_orbit_loss:
+            return f"k={k:g} (inactive with first-orbit off)"
+        return f"k={k:g}" + (" (off)" if k == 0.0 else "")
+
     @staticmethod
     def _confinement_label(plasma):
         modes = plasma.tau_Ee_mode, plasma.tau_Ei_mode
@@ -2474,7 +2563,8 @@ class HIJassApp(ctk.CTk):
         a = plasma.minor_radius
         wide = False
         components = model.beam_components()
-        for i, (shine, orbit, cx) in enumerate(self._beamline_loss_fractions(op, components)):
+        line_stages = self._beamline_power_stages(result)
+        for i, (shine, orbit, cx) in enumerate(self._beamline_loss_fractions(line_stages)):
             lines.append(f"  NBI-{i + 1}: shine-through={self._fmt(shine)}, "
                          f"first-orbit={self._fmt(orbit)}, CX={self._fmt(cx)}")
         for index, (i, b) in enumerate(components):
@@ -2593,6 +2683,23 @@ class HIJassApp(ctk.CTk):
         else:
             lines.append("Aux heating (ECRH/ICRH): off")
         lines.append("")
+        state = self._delayed_loss_label(plasma)
+        delay_power = self._fmt(op.P_delayed_loss_w if op.feasible else None, scale=1e-6)
+        lines.append(f"Delayed orbit loss: {state}, P_delayed={delay_power} MW.")
+        lines.append("P_useful is confined birth power after shine-through, prompt orbit loss and CX.")
+        lines.append("P_useful = P_e + P_i + P_delayed. The birth profile integrates to P_useful.")
+        for i, row in enumerate(line_stages, 1):
+            if row is None:
+                lines.append(f"  NBI-{i} power balance: N/A")
+                continue
+            injected, captured, post_prompt, birth, late = row
+            net = birth - late if late is not None else None
+            lines.append(f"  NBI-{i} [MW]: injected {injected:.3g}, shine {injected - captured:.3g}, "
+                         f"prompt {captured - post_prompt:.3g}, CX {post_prompt - birth:.3g}, "
+                         f"birth {birth:.3g}, delayed {self._fmt(late)}, net e+i {self._fmt(net)}")
+        lines.append(f"Centre-of-mass beam cross-sections: {'ON' if plasma.cm_energy_correction else 'off'} "
+                     "(D–T / D–D beam-target and enabled beam–beam). Thermal cross-sections are unchanged.")
+        lines.append("")
         lines.append("Per-component stopping and heating:")
         for index, (i, beam) in enumerate(components):
             if beam.power_MW <= 0.0:
@@ -2603,8 +2710,10 @@ class HIJassApp(ctk.CTk):
             stages = self._component_power_stages(op, beam, index)
             if stages is not None and index < min(len(op.Le), len(op.Li)):
                 useful = stages[-1]
-                lines.append(f"    NBI electron / ion heating before delayed loss: "
-                             f"{useful * op.Le[index]:.3g} / {useful * op.Li[index]:.3g} MW")
+                late = self._component_delayed_mw(result, index, useful)
+                lines.append(f"    Electron / ion heating before delayed loss: "
+                             f"{useful * op.Le[index]:.3g} / {useful * op.Li[index]:.3g} MW"
+                             f" | delayed loss: {self._fmt(late)} MW")
             if beam.shine_through_model == "janev_suzuki" and not (100.0 <= e_per_amu <= 1.0e4):
                 lines.append("    ! Janev-Suzuki fit valid 100-1e4 keV/amu; input clipped.")
         lines.append("")
@@ -2663,6 +2772,7 @@ class HIJassApp(ctk.CTk):
 
     def _summary_parameters(self, result: Result) -> str:
         p = result.model.plasma
+        op = result.op
         equip_state = "ON" if p.enable_equipartition else "off"
         alpha_state = f"ON (f_alpha={p.f_alpha:.3g})" if p.alpha_heating else "off"
         orbit_model_short = {"large_aspect": "large-A", "st_meanshift": "ST mean-shift",
@@ -2692,6 +2802,11 @@ class HIJassApp(ctk.CTk):
             f"e-i equipartition={equip_state}    alpha self-heating={alpha_state}    "
             f"first-orbit loss={orbit_state}    CX model={CX_MODELS_INV.get(p.cx_model, p.cx_model)}"
             f"{f' ({p.cx_loss_fraction:.3g})' if p.cx_model == 'manual_fraction' else ''}\n"
+            f"Delayed orbit {self._delayed_loss_label(p)}    "
+            f"P_delayed={self._fmt(op.P_delayed_loss_w if op.feasible else None, scale=1e-6)} MW    "
+            f"COM beam cross-sections={'ON' if p.cm_energy_correction else 'off'}\n"
+            f"NBI birth={self._fmt(op.P_useful_w, scale=1e-6)} MW    "
+            f"net e+i={self._fmt(op.P_e_w + op.P_i_w if op.feasible else None, scale=1e-6)} MW\n"
             f"profile-corrected 0-D={prof_state}\n"
             f"ECRH={p.p_ecrh_MW:.3g} MW (f_e={p.ecrh_f_e:.3g})    "
             f"ICRH={p.p_icrh_MW:.3g} MW (f_e={p.icrh_f_e:.3g}, f_i={p.icrh_f_i:.3g})",
@@ -2729,8 +2844,9 @@ class HIJassApp(ctk.CTk):
         self.confinement_var.set(confinement_mode)
         models = self.MODEL_PRESETS[name]
         defaults = self.MODEL_PRESETS["defaults"]["plasma"]
-        for field in ("tauE_enhancement", "q0"):
+        for field in ("tauE_enhancement", "q0", "delayed_loss_factor"):
             self._set_entry(f"plasma.{field}", defaults[field])
+        self.cm_energy_var.set(defaults["cm_energy_correction"])
         self.orbit_model_var.set(models["orbit_model"])
         self.orbit_var.set(True)
         self.cx_model_var.set("Manual fraction")
@@ -2870,7 +2986,8 @@ class HIJassApp(ctk.CTk):
         if "hydrogen_fraction" not in plasma_dict:
             set_entry("plasma.hydrogen_fraction", 0.0)
         defaults = self.MODEL_PRESETS["defaults"]["plasma"]
-        for field in ("tauE_enhancement", "q0"):
+        self.cm_energy_var.set(plasma_dict.get("cm_energy_correction", defaults["cm_energy_correction"]))
+        for field in ("tauE_enhancement", "q0", "delayed_loss_factor"):
             if field not in plasma_dict:
                 set_entry(f"plasma.{field}", defaults[field])
         for field, flag, key, unit in (
@@ -2961,6 +3078,7 @@ class HIJassApp(ctk.CTk):
         data["_cx_model"] = self.cx_model_var.get()
         data["_rotation_model"] = self.rotation_model_var.get()
         data["_beam_beam"] = bool(self.beam_beam_var.get())
+        data["_cm_energy_correction"] = bool(self.cm_energy_var.get())
         data["_active_device"] = self.active_device
         for beam_index in (0, 1):
             data[f"beam{beam_index}._shine"] = getattr(self, f"shine_var_{beam_index}").get()
