@@ -196,6 +196,7 @@ class Result:
     volume_m3: float = 0.0
     model: HotJassModel | None = None
     device: str = ""
+    mode: str = "Operating point"
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -384,8 +385,8 @@ class HIJassApp(ctk.CTk):
         ("Ip [MA] (+CCW)", "plasma_current_MA", 1.5),
         ("Density peaking", "density_peaking", 0.1),
         ("Temp peaking (electron)", "temp_peaking", 1.0),
-        ("Temp peaking (ion, -1=same)", "temp_peaking_i", -1.0),
-        ("Centre-post R [m] (-1=R0-a)", "centrepost_radius", -1.0),
+        ("Ion T peaking (<0 = electron)", "temp_peaking_i", -1.0),
+        ("Centre-post R [m] (≤0 = R0−a)", "centrepost_radius", -1.0),
         ("Central n_e [m^-3]", "central_density", 1.0e20),
         ("Scan n_e min [m^-3]", "n_e_min", 1.0e19),
         ("Scan n_e max [m^-3]", "n_e_max", 1.5e20),
@@ -527,6 +528,13 @@ class HIJassApp(ctk.CTk):
         self.machine_name_var.trace_add("write", self._on_machine_name)
         for attr, _ in self._config_controls().values():
             getattr(self, attr).trace_add("write", lambda *_: self._update_dirty_hint())
+        self._entry_text_color = self.entries["plasma.major_radius"].cget("text_color")
+        for var in (self.confinement_var, self.profile_var, self.cx_model_var, self.rotation_model_var,
+                    self.alpha_var, self.shine_var_0, self.shine_var_1):
+            var.trace_add("write", self._sync_inactive_inputs)
+        for key in ("beam0.power_MW", "beam1.power_MW", "aux.p_ecrh_MW", "aux.p_icrh_MW"):
+            self.entries[key].cget("textvariable").trace_add("write", self._sync_inactive_inputs)
+        self._sync_inactive_inputs()
 
         # Always start in Operating point mode (showing tv_op's first tab,
         # Dashboard) regardless of what was last saved -- a deliberate,
@@ -572,7 +580,7 @@ class HIJassApp(ctk.CTk):
         self.run_btn.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self._run_btn_fg = self.run_btn.cget("fg_color")
         self._run_btn_hover = self.run_btn.cget("hover_color")
-        self.status = ctk.CTkLabel(run_bar, text="Ready", anchor="w", text_color="gray")
+        self.status = ctk.CTkLabel(run_bar, text="Ready", anchor="w", justify="left", text_color="gray", wraplength=334)
         self.status.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         row = 1
@@ -830,6 +838,41 @@ class HIJassApp(ctk.CTk):
         entry.configure(text_color=self._delayed_loss_text_color if active else ("gray42", "gray58"))
         self.delayed_loss_note.configure(text=(
             "0 = off, 1 = nominal, above 1 = enhanced" if active else "Inactive while first-orbit losses are off"))
+
+    def _sync_inactive_inputs(self, *_):
+        def dim(key, active):
+            self.entries[key].configure(text_color=self._entry_text_color if active else ("gray42", "gray58"))
+
+        def powered(key):
+            try:
+                value = float(self.entries[key].cget("textvariable").get())
+            except ValueError:
+                return False
+            return np.isfinite(value) and value > 0.0
+
+        ee_mode, ei_mode = CONFINEMENT_MODES[self.confinement_var.get()]
+        dim("plasma.tauE_e", ee_mode == "fixed")
+        dim("plasma.tauE_i", ei_mode == "fixed")
+        for field in ("density_peaking", "temp_peaking", "temp_peaking_i"):
+            dim(f"plasma.{field}", self.profile_var.get())
+        dim("models.f_alpha", self.alpha_var.get())
+        cx_mode = CX_MODELS.get(self.cx_model_var.get())
+        dim("models.cx_loss_fraction", cx_mode == "manual_fraction")
+        dim("models.cx_n0_over_ne", cx_mode == "manual_n0")
+        dim("models.cx_n0_lcfs_over_ne", cx_mode == "penetration")
+        rotation = ROTATION_MODELS.get(self.rotation_model_var.get())
+        dim("models.manual_v_phi_m_s", rotation == "manual")
+        dim("models.tau_phi_over_tauEi", rotation == "momentum_balance")
+        dim("aux.ecrh_f_e", powered("aux.p_ecrh_MW"))
+        for field in ("icrh_f_e", "icrh_f_i"):
+            dim(f"aux.{field}", powered("aux.p_icrh_MW"))
+        for i in (0, 1):
+            prefix = f"beam{i}."
+            active = powered(prefix + "power_MW")
+            manual = getattr(self, f"shine_var_{i}").get() == "Manual"
+            for key in self.entries:
+                if key.startswith(prefix) and key != prefix + "power_MW":
+                    dim(key, active and (manual or key != prefix + "manual_shine_through_fraction"))
 
     # --------------------------------------------------------------- results
     def _build_results(self):
@@ -1102,67 +1145,62 @@ class HIJassApp(ctk.CTk):
         self._apply_ui_scale()
 
     # ------------------------------------------------------------- run/solve
-    def _apply_inputs(self, model) -> list[str]:
+    def _apply_inputs(self, model, *, allow_unset=False) -> list[str]:
+        """Validate rail values and map them into a fresh solver model."""
         errors: list[str] = []
         plasma = model.plasma
         defaults = self.MODEL_PRESETS["defaults"]
         for field, value in defaults["plasma"].items():
             setattr(plasma, field, value)
-        fuel_fields = ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction")
-        fuel_fractions = {}
-        for label, field, _ in self.PLASMA_FIELDS:
-            raw = self.entries[f"plasma.{field}"].get()
+
+        def number(key, label, *, active=True, low=None, high=None, strict_low=False,
+                   strict_high=False, magnitude=False, blank=None):
+            raw = self.entries[key].get().strip()
+            if not raw:
+                if active and not allow_unset and blank is None:
+                    errors.append(f"{label} is required")
+                return blank
             try:
                 value = float(raw)
             except ValueError:
-                errors.append(label)
-                continue
-            if field in fuel_fields:
-                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
-                    errors.append(f"{label} must be finite and between 0 and 1")
-                else:
-                    fuel_fractions[field] = value
-            elif field == "toroidal_field":
-                if not np.isfinite(value) or not 0.01 <= abs(value) <= 25.0:
-                    errors.append("B0 magnitude must be finite and between 0.01 and 25 T")
-                else:
-                    plasma.toroidal_field = abs(value)
-                    plasma.bt_sign = -1.0 if value < 0.0 else 1.0
-            elif field == "plasma_current_MA":
-                if not np.isfinite(value) or not 0.001 <= abs(value) <= 50.0:
-                    errors.append("Ip magnitude must be finite and between 0.001 and 50 MA")
-                else:
-                    plasma.plasma_current = abs(value) * 1.0e6
-                    plasma.ip_sign = -1.0 if value < 0.0 else 1.0
-            else:
-                setattr(plasma, field, value)
-        if plasma.n_e_min <= 0 or plasma.n_e_max <= plasma.n_e_min:
-            errors.append("scan n_e range")
-        if plasma.central_density <= 0:
-            errors.append("central n_e")
-
-        # tauE,e / tauE,i live in the Losses section (Confinement subsection),
-        # not the PLASMA_FIELDS loop above, since they're only meaningful
-        # under "Fixed tauE (input)" -- parsed the same way, just separately.
-        for label, field in (("tauE,e", "tauE_e"), ("tauE,i", "tauE_i")):
-            try:
-                setattr(plasma, field, float(self.entries[f"plasma.{field}"].get()))
-            except ValueError:
-                errors.append(label)
-
-        for label, field, low, high in (
-            ("Confinement enhancement h", "tauE_enhancement", -0.5, 1.5),
-            ("Assumed q0", "q0", 0.3, 20.0),
-            ("Delayed orbit loss k", "delayed_loss_factor", 0.0, 3.0),
-        ):
-            try:
-                value = float(self.entries[f"plasma.{field}"].get())
-            except ValueError:
                 value = float("nan")
-            if not np.isfinite(value) or not low <= value <= high:
-                errors.append(f"{label} must be finite and between {low:g} and {high:g}")
-            else:
-                setattr(plasma, field, value)
+            if not np.isfinite(value):
+                if active:
+                    errors.append(f"{label} must be a finite number")
+                return None
+            test = abs(value) if magnitude else value
+            below = low is not None and (test < low or (strict_low and test == low))
+            above = high is not None and (test > high or (strict_high and test == high))
+            if below or above:
+                if active:
+                    if low is not None and high is not None and not (strict_low or strict_high):
+                        bounds = f"be between {low:g} and {high:g} inclusive"
+                    else:
+                        limits = []
+                        if low is not None:
+                            limits.append(f"{'>' if strict_low else '≥'} {low:g}")
+                        if high is not None:
+                            limits.append(f"{'<' if strict_high else '≤'} {high:g}")
+                        bounds = "be " + " and ".join(limits)
+                    errors.append(f"{label} must {bounds}")
+                return None
+            return value
+
+        def assign(target, prefix, field, label, **rules):
+            value = number(f"{prefix}.{field}", label, **rules)
+            if value is not None:
+                setattr(target, field, value)
+            return value
+
+        def power(target, prefix, field, label):
+            # A blank source power means off. Check the conversion to watts too.
+            value = number(f"{prefix}.{field}", label, low=0.0, blank=0.0)
+            if value is not None and not np.isfinite(value * 1.0e6):
+                errors.append(f"{label} is too large to represent in watts")
+                return None
+            if value is not None:
+                setattr(target, field, value)
+            return value
 
         ee_mode, ei_mode = CONFINEMENT_MODES[self.confinement_var.get()]
         plasma.tau_Ee_mode, plasma.tau_Ei_mode = ee_mode, ei_mode
@@ -1170,99 +1208,130 @@ class HIJassApp(ctk.CTk):
         plasma.orbit_model = ORBIT_MODELS[self.orbit_model_var.get()]
         plasma.profile_averaging = bool(self.profile_var.get())
         plasma.enable_equipartition = bool(self.equip_var.get())
-        if plasma.enable_equipartition and plasma.tau_Ei_mode in ("neoclassical", "neoclassical_arbA"):
-            errors.append("equipartition + neoclassical ion (unsupported together)")
         plasma.alpha_heating = bool(self.alpha_var.get())
-        try:
-            plasma.f_alpha = min(max(float(self.entries["models.f_alpha"].get()), 0.0), 1.0)
-        except ValueError:
-            errors.append("f_alpha")
-        try:
-            cx = float(self.entries["models.cx_loss_fraction"].get())
-            plasma.cx_loss_fraction = min(max(cx, 0.0), 1.0)
-        except ValueError:
-            errors.append("CX loss fraction")
         plasma.cx_model = CX_MODELS[self.cx_model_var.get()]
-        try:
-            plasma.cx_n0_over_ne = max(float(self.entries["models.cx_n0_over_ne"].get()), 0.0)
-        except ValueError:
-            errors.append("CX n0/ne (manual)")
-        try:
-            plasma.cx_n0_lcfs_over_ne = max(float(self.entries["models.cx_n0_lcfs_over_ne"].get()), 0.0)
-        except ValueError:
-            errors.append("CX n0_LCFS/ne (penetration)")
         plasma.rotation_model = ROTATION_MODELS[self.rotation_model_var.get()]
-        try:
-            plasma.manual_v_phi_m_s = float(self.entries["models.manual_v_phi_m_s"].get())
-        except ValueError:
-            errors.append("v_phi manual")
-        try:
-            plasma.tau_phi_over_tauEi = max(float(self.entries["models.tau_phi_over_tauEi"].get()), 0.0)
-        except ValueError:
-            errors.append("tau_phi / tauE,i")
         plasma.enable_beam_beam = bool(self.beam_beam_var.get())
         plasma.cm_energy_correction = bool(self.cm_energy_var.get())
+        if plasma.enable_equipartition and ei_mode in ("neoclassical", "neoclassical_arbA"):
+            errors.append("Equipartition with neoclassical ion confinement is unsupported")
 
-        for label, field, clamp01 in (
-            ("P_ECRH", "p_ecrh_MW", False), ("ECRH f_e", "ecrh_f_e", True),
-            ("P_ICRH", "p_icrh_MW", False), ("ICRH f_e", "icrh_f_e", True),
-            ("ICRH f_i", "icrh_f_i", True),
-        ):
-            try:
-                val = float(self.entries[f"aux.{field}"].get())
-                setattr(plasma, field, min(max(val, 0.0), 1.0) if clamp01 else max(val, 0.0))
-            except ValueError:
-                errors.append(label)
+        fuel_fields = ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction")
+        geometry_rules = {
+            "major_radius": dict(low=0.0, strict_low=True),
+            "minor_radius": dict(low=0.0, strict_low=True),
+            "elongation": dict(low=0.0, strict_low=True),
+            "triangularity": dict(low=-1.0, high=1.0, strict_low=True, strict_high=True),
+            "effective_charge": dict(low=1.0),
+            "central_density": dict(low=0.0, strict_low=True),
+            "n_e_min": dict(low=0.0, strict_low=True),
+            "n_e_max": dict(low=0.0, strict_low=True),
+            "density_peaking": dict(active=plasma.profile_averaging, low=0.0),
+            "temp_peaking": dict(active=plasma.profile_averaging, low=0.0),
+            "temp_peaking_i": dict(active=plasma.profile_averaging),
+        }
+        entered = {}
+        for label, field, _ in self.PLASMA_FIELDS:
+            if field in fuel_fields:
+                entered[field] = number(f"plasma.{field}", label, low=0.0, high=1.0)
+            elif field in ("toroidal_field", "plasma_current_MA"):
+                bt = field == "toroidal_field"
+                value = number(f"plasma.{field}", "B0 magnitude [T]" if bt else "Ip magnitude [MA]",
+                               low=0.01 if bt else 0.001, high=25.0 if bt else 50.0, magnitude=True)
+                if value is not None:
+                    sign = -1.0 if value < 0.0 else 1.0
+                    if bt:
+                        plasma.toroidal_field, plasma.bt_sign = abs(value), sign
+                    else:
+                        plasma.plasma_current, plasma.ip_sign = abs(value) * 1.0e6, sign
+            else:
+                entered[field] = assign(plasma, "plasma", field, label, **geometry_rules.get(field, {}))
 
-        if len(fuel_fractions) == len(fuel_fields):
-            total = sum(fuel_fractions.values())
+        major, minor = entered["major_radius"], entered["minor_radius"]
+        if major is not None and minor is not None:
+            if minor >= major:
+                errors.append("Minor radius a must be smaller than major radius R0")
+            post = entered["centrepost_radius"]
+            if post is not None and post >= major + minor:
+                errors.append("Centre-post radius must be smaller than R0 + a")
+        scan_min, scan_max = entered["n_e_min"], entered["n_e_max"]
+        if scan_min is not None and scan_max is not None and scan_max <= scan_min:
+            errors.append("Scan n_e max must be greater than scan n_e min")
+
+        fuel = tuple(entered[field] for field in fuel_fields)
+        if None not in fuel:
+            total = sum(fuel)
             if total == 0.0:
                 errors.append("H/D/T fractions cannot all be zero")
-            elif fuel_fractions["hydrogen_fraction"] > 0.0 and abs(total - 1.0) > 1e-4:
-                errors.append("H/D/T fractions must sum to 1 when H is present")
+            elif fuel[0] > 0.0 and abs(total - 1.0) > 1e-4:
+                errors.append("H/D/T fractions must sum to 1 within 0.0001 when H is present")
             else:
-                for field, fraction in fuel_fractions.items():
+                for field, fraction in zip(fuel_fields, fuel):
                     setattr(plasma, field, fraction / total)
 
+        assign(plasma, "plasma", "tauE_e", "Fixed tauE,e [s]", active=ee_mode == "fixed", low=1e-6)
+        assign(plasma, "plasma", "tauE_i", "Fixed tauE,i [s]", active=ei_mode == "fixed", low=1e-6)
+        assign(plasma, "plasma", "tauE_enhancement", "Confinement enhancement h",
+               active=(ee_mode, ei_mode) != ("fixed", "fixed"), low=-0.5, high=1.5)
+        assign(plasma, "plasma", "q0", "Assumed q0", low=0.3, high=20.0)
+        assign(plasma, "plasma", "delayed_loss_factor", "Delayed orbit loss k",
+               active=plasma.enable_orbit_loss, low=0.0, high=3.0)
+        assign(plasma, "models", "f_alpha", "Confined alpha fraction", active=plasma.alpha_heating,
+               low=0.0, high=1.0)
+        for field, label, mode, high in (
+            ("cx_loss_fraction", "CX loss fraction", "manual_fraction", 1.0),
+            ("cx_n0_over_ne", "CX n0/ne (manual)", "manual_n0", None),
+            ("cx_n0_lcfs_over_ne", "CX n0_LCFS/ne (penetration)", "penetration", None),
+        ):
+            assign(plasma, "models", field, label, active=plasma.cx_model == mode, low=0.0, high=high)
+        assign(plasma, "models", "manual_v_phi_m_s", "Manual v_phi [m/s]",
+               active=plasma.rotation_model == "manual")
+        assign(plasma, "models", "tau_phi_over_tauEi", "Momentum confinement tau_phi/tauE,i",
+               active=plasma.rotation_model == "momentum_balance", low=0.0, strict_low=True)
+
+        ecrh = power(plasma, "aux", "p_ecrh_MW", "ECRH power [MW]")
+        icrh = power(plasma, "aux", "p_icrh_MW", "ICRH power [MW]")
+        assign(plasma, "aux", "ecrh_f_e", "ECRH electron fraction", active=ecrh is not None and ecrh > 0,
+               low=0.0, high=1.0)
+        icrh_active = icrh is not None and icrh > 0.0
+        fe = assign(plasma, "aux", "icrh_f_e", "ICRH electron fraction", active=icrh_active, low=0.0, high=1.0)
+        fi = assign(plasma, "aux", "icrh_f_i", "ICRH ion fraction", active=icrh_active, low=0.0, high=1.0)
+        if icrh_active and fe is not None and fi is not None and abs(fe + fi - 1.0) > 1e-4:
+            errors.append("ICRH electron and ion fractions must sum to 1 within 0.0001")
+
         for beam_index, beam in enumerate(model.beams):
-            prefix = f"beam{beam_index}"
-            species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
-            if species not in ("H", "D", "T"):
-                errors.append(f"NBI-{beam_index + 1} species must be H, D or T")
-            else:
-                beam.species = species
-            for field in ("power_MW", "beam_energy_keV", "tangent_R_m", "tangent_Z_m",
-                          "manual_shine_through_fraction"):
-                try:
-                    setattr(beam, field, float(self.entries[f"{prefix}.{field}"].get()))
-                except ValueError:
-                    errors.append(f"NBI-{beam_index + 1} {field}")
-            for label, field, low, high, units in (
-                ("aperture width", "beam_width_m", 0.0, 10.0, "m"),
-                ("aperture height", "beam_height_m", 0.0, 10.0, "m"),
-                ("vertical tilt", "vertical_angle_deg", -80.0, 80.0, "deg"),
-            ):
-                try:
-                    value = float(self.entries[f"{prefix}.{field}"].get())
-                except ValueError:
-                    value = float("nan")
-                if not np.isfinite(value) or not low <= value <= high:
-                    errors.append(f"NBI-{beam_index + 1} {label} must be finite and between {low:g} and {high:g} {units}")
-                else:
-                    setattr(beam, field, value)
-            try:
-                shares = tuple(float(self.entries[f"{prefix}.{field}"].get()) for _, field in BEAM_SHARE_FIELDS)
-            except ValueError:
-                shares = ()
-            if not shares or not all(0.0 <= share <= 100.0 for share in shares):
-                errors.append(f"NBI-{beam_index + 1} energy shares must be finite percentages between 0 and 100")
-            elif not 99.99 <= sum(shares) <= 100.01:
-                errors.append(f"NBI-{beam_index + 1} energy shares must sum to 100% within 0.01")
-            else:
-                beam.energy_fractions = tuple(share / 100.0 for share in shares)
-            beam.shine_through_model = SHINE_LABEL_TO_MODEL[
-                getattr(self, f"shine_var_{beam_index}").get()]
+            prefix, label = f"beam{beam_index}", f"NBI-{beam_index + 1}"
+            beam_power = power(beam, prefix, "power_MW", f"{label} power [MW]")
+            active = beam_power is not None and beam_power > 0.0
+            beam.shine_through_model = SHINE_LABEL_TO_MODEL[getattr(self, f"shine_var_{beam_index}").get()]
             beam.co_current = getattr(self, f"beam_dir_var_{beam_index}").get() == "co"
+            species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
+            if species in ("H", "D", "T"):
+                beam.species = species
+            elif active:
+                errors.append(f"{label} species must be H, D or T")
+            # The library still includes off beamlines in its component lists.
+            # Keep valid stored values and fall back to a safe energy and aim if unset.
+            assign(beam, prefix, "beam_energy_keV", f"{label} energy [keV]", active=active,
+                   low=0.0, strict_low=True)
+            beam.tangent_R_m = plasma.major_radius
+            assign(beam, prefix, "tangent_R_m", f"{label} tangent R [m]", active=active, low=0.0)
+            assign(beam, prefix, "tangent_Z_m", f"{label} tangent Z [m]", active=active)
+            assign(beam, prefix, "manual_shine_through_fraction", f"{label} manual shine-through",
+                   active=active and beam.shine_through_model == "manual", low=0.0, high=1.0)
+            for field, what, units, low, high in (
+                ("beam_width_m", "aperture width", "m", 0.0, 10.0),
+                ("beam_height_m", "aperture height", "m", 0.0, 10.0),
+                ("vertical_angle_deg", "vertical tilt", "deg", -80.0, 80.0),
+            ):
+                assign(beam, prefix, field, f"{label} {what} [{units}]", active=active, low=low, high=high)
+            shares = tuple(number(f"{prefix}.{field}", f"{label} {what}", active=active, low=0.0, high=100.0)
+                           for what, field in BEAM_SHARE_FIELDS)
+            if None not in shares:
+                if 99.99 <= sum(shares) <= 100.01:
+                    beam.energy_fractions = tuple(share / 100.0 for share in shares)
+                elif active:
+                    errors.append(f"{label} energy shares must sum to 100% within 0.01 percentage points")
         return errors
 
     # -------------------------------------------------------- edit indicators
@@ -1320,11 +1389,11 @@ class HIJassApp(ctk.CTk):
         self.status.configure(text="Running…", text_color="gray")
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
-        threading.Thread(target=self._worker, args=(model, self.active_device), daemon=True).start()
+        threading.Thread(target=self._worker, args=(model, self.active_device, self.mode), daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
-    def _worker(self, model, device):
+    def _worker(self, model, device, mode):
         try:
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
@@ -1336,7 +1405,7 @@ class HIJassApp(ctk.CTk):
             summary = model.summary()
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
-                volume_m3=model.plasma_volume(), model=model, device=device,
+                volume_m3=model.plasma_volume(), model=model, device=device, mode=mode,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1358,7 +1427,10 @@ class HIJassApp(ctk.CTk):
             self._running_input_state = None
             self.status.configure(text="Error — see Assumptions tab", text_color="#c0504d")
             self.assump_box.delete("1.0", "end")
-            self.assump_box.insert("end", result.error)
+            self.assump_box.insert("end", "LATEST RUN FAILED\n\n" + result.error)
+            if self.last_result is not None:
+                self.assump_box.insert("end", "\n\nPREVIOUS CALCULATION\n\n" + self._assess(self.last_result))
+            self._refresh_result_input_notice()
             return
         # Keep inputs and solver rows paired until the next result is ready.
         self.model = result.model
@@ -2801,6 +2873,11 @@ class HIJassApp(ctk.CTk):
         n_line = n_e0 * shape
         return n_line, n_gw, (n_line / n_gw if n_gw > 0 else float("inf"))
 
+    @staticmethod
+    def _effective_beam_shares(beam, index, components):
+        return ", ".join(f"{100 * (component.power_MW / beam.power_MW):.8g}% at {component.beam_energy_keV:.8g} keV"
+                         for line, component in components if line == index)
+
     def _assess(self, result: Result) -> str:
         model, op = result.model, result.op
         plasma = model.plasma
@@ -2816,7 +2893,20 @@ class HIJassApp(ctk.CTk):
         lines.append("Traced shine-through is ray-weighted. Manual shine-through prescribes total capture.")
         lines.append("Aggregate prompt orbit loss uses the beam axis. Consistent ST birth profiles use ray-wise survival.")
         lines.append("The neutral preview traces the full-energy axis chord. Beamline totals use all solver components.")
+        lines.append(f"Effective normalized thermal H/D/T fractions: {plasma.hydrogen_fraction:.8g} / "
+                     f"{plasma.deuterium_fraction:.8g} / {plasma.tritium_fraction:.8g}.")
+        if plasma.effective_charge >= physics.Z_IMPURITY:
+            lines.append(f"  Zeff ≥ {physics.Z_IMPURITY:g}: the carbon charge-neutrality model uses its undiluted "
+                         "fallback. Other models still receive the specified Zeff.")
+        components = model.beam_components()
         for i, beam in enumerate(model.beams, 1):
+            if beam.power_MW <= 0.0:
+                lines.append(f"  NBI-{i}: off (zero injected power).")
+                continue
+            shares = self._effective_beam_shares(beam, i - 1, components)
+            lines.append(f"  NBI-{i} effective energy shares: {shares}.")
+            if beam.tangent_R_m is not None and beam.tangent_R_m < 1e-3:
+                lines.append(f"  NBI-{i}: the chord calculation uses a 1 mm floor for tangent R.")
             lines.append(f"  NBI-{i}: W={beam.beam_width_m:g} m, H={beam.beam_height_m:g} m, "
                          f"tilt={beam.vertical_angle_deg:+g} deg, R_t={self._fmt(beam.tangent_R_m)} m, Z_t={beam.tangent_Z_m:g} m")
         n_line, n_gw, f_gw = self._greenwald(plasma)
@@ -2846,7 +2936,6 @@ class HIJassApp(ctk.CTk):
         lines.append(f"  orbit model: {orbit_label}")
         a = plasma.minor_radius
         wide = False
-        components = model.beam_components()
         line_stages = self._beamline_power_stages(result)
         for i, (shine, orbit, cx) in enumerate(self._beamline_loss_fractions(line_stages)):
             lines.append(f"  NBI-{i + 1}: shine-through={self._fmt(shine)}, "
@@ -2939,6 +3028,7 @@ class HIJassApp(ctk.CTk):
             te0, ti0, neutrons = (op.Te0_keV, op.Ti0_keV, op.neutron_rate_s) if op.feasible else (None, None, None)
             lines.append(f"  Te0 = {self._fmt(te0, '{:.2f}')} keV, Ti0 = {self._fmt(ti0, '{:.2f}')} keV, "
                          f"neutrons = {self._fmt(neutrons, '{:.2e}')} n/s.")
+            lines.append("  A negative ion temperature exponent uses the electron exponent.")
             lines.append("  Fusion / pressure use the on-axis values and separate Te and Ti profile shapes.")
         else:
             lines.append("Profile-corrected 0-D: off  -- n_e0 and T treated as uniform "
@@ -2962,8 +3052,8 @@ class HIJassApp(ctk.CTk):
             lines.append(f"  -> electrons {aux_e:.3g} MW,  ions {aux_i:.3g} MW")
             if plasma.p_icrh_MW > 0 and abs(plasma.icrh_f_e + plasma.icrh_f_i - 1.0) > 1e-6:
                 nt = plasma.p_icrh_MW * (1.0 - plasma.icrh_f_e - plasma.icrh_f_i)
-                lines.append(f"  ! ICRH f_e+f_i = {plasma.icrh_f_e + plasma.icrh_f_i:.3g} "
-                             f"({nt:+.3g} MW not thermalised)")
+                lines.append(f"  ICRH f_e+f_i = {plasma.icrh_f_e + plasma.icrh_f_i:.8g}. "
+                             f"Injected minus assigned ICRH power: {nt:+.3g} MW.")
         else:
             lines.append("Aux heating (ECRH/ICRH): off")
         lines.append("")
@@ -3002,7 +3092,7 @@ class HIJassApp(ctk.CTk):
                 lines.append("    ! Janev-Suzuki fit valid 100-1e4 keV/amu; input clipped.")
         lines.append("")
         lines.append("Fit ranges / notes:")
-        lines.append("  Bosch-Hale DT reactivity valid Ti = 0.2-100 keV.")
+        lines.append("  Bosch–Hale D–T and D–D thermal reactivity fits cover local Ti = 0.2–100 keV.")
         lines.append("  Riviere / Janev-Suzuki stopping: order-of-magnitude fits (see physics.py).")
         if "kaye_nstx_lmode" in (plasma.tau_Ee_mode, plasma.tau_Ei_mode):
             lines.append("  Kaye NSTX L-mode: an ST-appropriate fit (A ~ 1.3-1.5 dataset).")
@@ -3037,8 +3127,10 @@ class HIJassApp(ctk.CTk):
             lines.append(f"n_thermal / n_sum = {self._fmt(op.n_thermal_fraction, '{:.3f}')}")
             if self._available(op.n_thermal_fraction) and op.n_thermal_fraction < 0.15:
                 lines.append("  ! near the feasibility edge: Ti is very sensitive here.")
-            if self._available(op.Ti_keV) and op.Ti_keV > 100.0:
-                lines.append(f"  ! Ti = {op.Ti_keV:.0f} keV is implausibly high.")
+            if self._available(op.Ti0_keV) and op.Ti0_keV > 100.0:
+                lines.append(f"  ! On-axis Ti = {op.Ti0_keV:.3g} keV exceeds the thermal reactivity fit range.")
+            if not self._available(op.pf_total_w, op.neutron_rate_s):
+                lines.append("  ! The solver returned unavailable fusion power or neutron rate.")
         return "\n".join(lines)
 
     @staticmethod
@@ -3079,7 +3171,7 @@ class HIJassApp(ctk.CTk):
             f"ne_scan=[{p.n_e_min:.3g}, {p.n_e_max:.3g}] m^-3\n"
             f"n_GW={n_gw:.3g} m^-3    <n_e>/n_GW: {f_gw_c:.2f} at ne_c, "
             f"[{f_gw_lo:.2f} .. {f_gw_hi:.2f}] across the scan\n"
-            f"H/D/T={p.hydrogen_fraction:.3g}/{p.deuterium_fraction:.3g}/{p.tritium_fraction:.3g}    "
+            f"Effective H/D/T={p.hydrogen_fraction:.6g}/{p.deuterium_fraction:.6g}/{p.tritium_fraction:.6g}    "
             f"conf={self._confinement_label(p)}\n"
             f"{self._confinement_enhancement_label(p)}    assumed q0={p.q0:.4g}\n"
             f"tauE,e used = {tau_e_str}    tauE,i used = {tau_i_str}\n"
@@ -3095,12 +3187,17 @@ class HIJassApp(ctk.CTk):
             f"ECRH={p.p_ecrh_MW:.3g} MW (f_e={p.ecrh_f_e:.3g})    "
             f"ICRH={p.p_icrh_MW:.3g} MW (f_e={p.icrh_f_e:.3g}, f_i={p.icrh_f_i:.3g})",
         ]
+        components = result.model.beam_components()
         for index, beam in enumerate(result.model.beams, start=1):
+            if beam.power_MW <= 0.0:
+                lines.append(f"NBI-{index}: off")
+                continue
+            shares = self._effective_beam_shares(beam, index - 1, components)
             lines.append(f"NBI-{index}: {beam.species.upper()}    P={beam.power_MW:.3g} MW    "
                          f"E={beam.beam_energy_keV:.3g} keV    model={beam.shine_through_model}    "
                          f"{'co' if beam.co_current else 'counter'}-current   "
-                         f"E, E/2, E/3 shares: {'/'.join(f'{100 * f:g}' for f in beam.energy_fractions)}%    "
-                         f"W/H={beam.beam_width_m:g}/{beam.beam_height_m:g} m, tilt={beam.vertical_angle_deg:+g} deg")
+                         f"W/H={beam.beam_width_m:g}/{beam.beam_height_m:g} m, tilt={beam.vertical_angle_deg:+g} deg\n"
+                         f"  Effective shares: {shares}")
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- presets
@@ -3374,17 +3471,17 @@ class HIJassApp(ctk.CTk):
                 raise ValueError(f"Unsupported controls.{key}: {value!r}")
             controls[key] = label
 
-        if all(entries.values()):
-            # Test complete configurations through the same mapping and
-            # validation as Run, with an isolated rail and no solver call.
-            staged = SimpleNamespace(
-                MODEL_PRESETS=self.MODEL_PRESETS, PLASMA_FIELDS=self.PLASMA_FIELDS,
-                entries={key: SimpleNamespace(get=lambda value=value: value) for key, value in entries.items()})
-            for key, (attr, _) in bindings.items():
-                setattr(staged, attr, SimpleNamespace(get=lambda value=controls[key]: value))
-            errors = HIJassApp._apply_inputs(staged, HotJassModel())
-            if errors:
-                raise ValueError(", ".join(errors))
+        # Stage a fresh model so a failed load cannot touch the rail or results.
+        # Null inputs may make a draft unsolvable, but supplied active values
+        # must pass the same checks as Run.
+        staged = SimpleNamespace(
+            MODEL_PRESETS=self.MODEL_PRESETS, PLASMA_FIELDS=self.PLASMA_FIELDS,
+            entries={key: SimpleNamespace(get=lambda value=value: value) for key, value in entries.items()})
+        for key, (attr, _) in bindings.items():
+            setattr(staged, attr, SimpleNamespace(get=lambda value=controls[key]: value))
+        errors = HIJassApp._apply_inputs(staged, HotJassModel(), allow_unset=True)
+        if errors:
+            raise ValueError(", ".join(errors))
         return entries, controls, name.strip(), preset
 
     def _save_config(self):
@@ -3430,6 +3527,9 @@ class HIJassApp(ctk.CTk):
 
     # --------------------------------------------------------------- export
     def _export_summary(self, kind: str):
+        if self.last_result is None:
+            self.status.configure(text="Nothing to export yet", text_color="#c0504d")
+            return
         self._ensure_tab_built("Summary")
         extension = ".pdf" if kind == "pdf" else ".png"
         path = filedialog.asksaveasfilename(
@@ -3441,7 +3541,8 @@ class HIJassApp(ctk.CTk):
             self.sum_fig.savefig(path, bbox_inches="tight")
 
     def _export_json(self):
-        if self.last_result is None or not self.last_result.ok:
+        result = self.last_result
+        if result is None or not result.ok:
             self.status.configure(text="Nothing to export yet", text_color="#c0504d")
             return
         path = filedialog.asksaveasfilename(
@@ -3450,13 +3551,12 @@ class HIJassApp(ctk.CTk):
         )
         if not path:
             return
-        op = self.last_result.op
-        model = self.last_result.model
+        op, model = result.op, result.model
         record = {
             "generated": datetime.now().isoformat(timespec="seconds"),
             "git_sha": self._git_sha(),
-            "device": self.last_result.device,
-            "mode": self.mode,
+            "device": result.device,
+            "mode": result.mode,
             "plasma": dataclasses.asdict(model.plasma),
             "beams": [dataclasses.asdict(b) for b in model.beams],
             "beam_components": [
@@ -3465,11 +3565,24 @@ class HIJassApp(ctk.CTk):
                 for line, beam in model.beam_components()
             ],  # Same row order as operating_point's per-component arrays.
             "operating_point": dataclasses.asdict(op),
-            "summary": self.last_result.summary,
+            "summary": result.summary,
         }
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(record, handle, indent=2,
-                      default=lambda o: float(o) if hasattr(o, "__float__") else str(o))
+        def json_values(value):
+            if isinstance(value, dict):
+                return {key: json_values(item) for key, item in value.items()}
+            if isinstance(value, (list, tuple)):
+                return [json_values(item) for item in value]
+            if isinstance(value, (float, np.floating)):
+                return float(value) if math.isfinite(value) else None
+            return value
+
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(json_values(record), handle, indent=2, allow_nan=False,
+                          default=lambda o: float(o) if hasattr(o, "__float__") else str(o))
+        except (OSError, ValueError, TypeError) as exc:
+            self.status.configure(text=f"Run record not saved: {exc}", text_color="#c0504d")
+            return
         self.status.configure(text=f"Wrote {Path(path).name}", text_color="gray")
 
     # "plasma.<field>" is the entry key for most PlasmaParams fields, but a
