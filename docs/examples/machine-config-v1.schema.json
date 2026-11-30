@@ -18,8 +18,10 @@
       }
     },
     "original_preset": {
+      "description": "Built-in preset identifier. DANTE is accepted on load as a legacy alias for PONTE.",
       "enum": [
         null,
+        "PONTE",
         "DANTE",
         "ITER",
         "JET",

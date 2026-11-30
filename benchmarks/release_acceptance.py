@@ -146,6 +146,9 @@ class Acceptance:
 
 def presets(test):
     app = test.app
+    assert app.active_device == "NEW MACHINE" and app.last_result is None and not app._running
+    assert "PONTE" in app.preset_buttons and "DANTE" not in app.preset_buttons
+    assert app.preset_buttons["PONTE"].cget("text") == "PONTE"
     previous = None
     for name, _ in preset_scan.MACHINES:
         test.edit(dict.fromkeys(app.entries, "999"))
@@ -173,6 +176,72 @@ def presets(test):
         assert app._current_cache is None and not test.current_calls
         print(f"{name}: stateful preset reset and real Run passed", flush=True)
         previous = result
+
+
+def legacy_preset(test):
+    app = test.app
+    app._apply_preset("DANTE")
+    first = test.solved()
+    assert first.device == first.original_preset == "PONTE"
+    assert "Device: PONTE" in test.assumptions()
+    assert app._summary_parameters(first).startswith("Device: PONTE")
+    original = app._config_document()
+    assert original["schema_version"] == 1
+    assert original["machine_name"] == original["original_preset"] == "PONTE"
+    app._save_settings()
+    old_settings = read_json(test.settings)
+    old_settings.update(_active_device="DANTE", _original_preset="DANTE")
+    old_settings["plasma.q0"] = "0.91"
+    (test.work / "legacy-settings.json").write_text(json.dumps(old_settings), encoding="utf-8")
+
+    path = test.work / "legacy-config.json"
+    for name, preset, expected_name, expected_preset in (
+        ("DANTE", "DANTE", "PONTE", "PONTE"),
+        ("DANTE study", "DANTE", "DANTE study", "PONTE"),
+        ("DANTE", None, "DANTE", None),
+    ):
+        legacy = deepcopy(original)
+        legacy.update(machine_name=name, original_preset=preset)
+        legacy["inputs"]["plasma"]["q0"] = .83
+        path.write_text(json.dumps(legacy), encoding="utf-8")
+        test.dialog(app._load_config, "askopenfilename", path)
+        assert app.last_result is first and not app._running
+        assert (app.active_device, app._original_preset) == (expected_name, expected_preset)
+        test.dialog(app._save_config, "asksaveasfilename", path)
+        saved = read_json(path)
+        assert saved["schema_version"] == 1 and saved["machine_name"] == expected_name
+        assert saved.get("original_preset") == expected_preset
+        assert saved["inputs"] == legacy["inputs"]
+
+    record_path = test.work / "legacy-ponte-record.json"
+    test.dialog(app._export_json, "asksaveasfilename", record_path)
+    record = read_json(record_path)
+    assert record["device"] == record["original_preset"] == "PONTE"
+    record["device"] = "DANTE"
+    del record["original_preset"]
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    test.dialog(app._import_json, "askopenfilename", record_path)
+    imported = test.solved(first)
+    assert imported.device == imported.original_preset == "PONTE"
+    assert model_state(imported.model) == model_state(first.model)
+
+    record["original_preset"] = None
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    test.dialog(app._import_json, "askopenfilename", record_path)
+    custom = test.solved(imported)
+    assert custom.device == "DANTE" and custom.original_preset is None
+    print("Legacy DANTE configuration and run record migrated; explicit custom names preserved", flush=True)
+
+
+def legacy_preset_restart(test):
+    result = test.solved()
+    assert result.device == result.original_preset == "PONTE"
+    assert result.model.plasma.q0 == .91
+    test.app._save_settings()
+    saved = read_json(test.settings)
+    assert saved["_active_device"] == saved["_original_preset"] == "PONTE"
+    assert saved["plasma.q0"] == "0.91"
+    print("Legacy DANTE session resumed as PONTE with its edited input intact", flush=True)
 
 
 def power_and_current(test, result):
@@ -240,9 +309,7 @@ def check_layout(test):
                     section.toggle()
             test.pump()
             body = sections[beam].body
-            choices = selector(body, tuple(gui.SHINE_LABEL_TO_MODEL))
-            for button in choices._buttons_dict.values():
-                assert button.winfo_width() >= button._text_label.winfo_reqwidth() + 4
+            assert not any(isinstance(w, gui.ctk.CTkOptionMenu) for w in body.winfo_children())
             for row in range(body.grid_size()[1]):
                 widgets = sorted(body.grid_slaves(row=row), key=lambda w: w.winfo_x())
                 if len(widgets) == 2:
@@ -309,8 +376,7 @@ def workflow(test):
     app.confinement_var.set("IPB98(y,2) ELMy H-mode")
     app.orbit_model_var.set("ST orbits - pitch-resolved")
     app.cm_energy_var.set(True)
-    app.shine_var_0.set("Suzuki")
-    app.shine_var_1.set("Janev")
+    app.stopping_selector._dropdown_callback("Suzuki")
     app.beam_dir_var_1.set("counter")
     assert app.entries["plasma.tauE_e"].cget("text_color") != app._entry_text_color
 
@@ -416,7 +482,7 @@ def records_and_recovery(test):
 
     test.dialog(app._load_config, "askopenfilename", config_path)
     test.edit({"plasma.central_density": 1e16, "beam0.power_MW": 100, "beam0.manual_shine_through_fraction": 0})
-    app.shine_var_0.set("Manual")
+    app.stopping_selector._dropdown_callback("Manual")
     app.orbit_var.set(False)
     test.tab("Scan")
     assert app._run()
@@ -455,6 +521,124 @@ def restart(test):
     print("Window-manager close saved settings and a fresh process resumed the solved inputs", flush=True)
 
 
+def stopping_layout(test, label):
+    app = test.app
+    sections = {s._title: s for s in app.rail.winfo_children() if isinstance(s, gui.CollapsibleSection)}
+    assert "Losses" not in sections
+    assert app.entries["plasma.q0"].master is sections["Plasma"].body
+    assert app.stopping_selector.master is sections["Models"].body
+    assert app.stopping_selector.cget("values") == list(gui.SHINE_LABEL_TO_MODEL)
+    for width, height in DIMENSIONS:
+        app.geometry(f"{width}x{height}+0+0")
+        for title in ("Models", "NBI-1", "NBI-2"):
+            for name, section in sections.items():
+                if section._expanded != (name == title):
+                    section.toggle()
+            app.rail._parent_canvas.yview_moveto(0)
+            test.pump()
+            assert (app.winfo_width(), app.winfo_height()) == (width, height)
+            body = sections[title].body
+            menus = [w for w in body.winfo_children() if isinstance(w, gui.ctk.CTkOptionMenu)]
+            for menu in menus:
+                assert menu._text_label.winfo_width() >= menu._text_label.winfo_reqwidth()
+            if title.startswith("NBI"):
+                assert not menus
+                assert app.entries[f"beam{int(title[-1])-1}.manual_shine_through_fraction"].master is body
+            for row in range(body.grid_size()[1]):
+                cells = sorted(body.grid_slaves(row=row), key=lambda w: w.winfo_x())
+                if len(cells) == 2:
+                    left, right = cells
+                    assert left.winfo_x() + left.winfo_width() <= right.winfo_x(), (title, row)
+            test.capture(f"{title.lower()}-{label}")
+    print(f"{label} stopping controls readable at 1360 × 880 and 1920 × 1080", flush=True)
+
+
+def stopping(test):
+    app = test.app
+    menu = app.stopping_selector
+    app.preset_buttons["TCV"].invoke()
+    nominal = test.solved()
+    menu._dropdown_callback("Manual")
+    fractions = (.17, .31)
+    test.edit({f"beam{i}.manual_shine_through_fraction": fraction for i, fraction in enumerate(fractions)})
+    assert app._run()
+    common = test.solved(nominal)
+    assert common.op.feasible
+    assert [b.shine_through_model for b in common.model.beams] == ["manual", "manual"]
+    np.testing.assert_allclose(common.op.f_capture, [1 - f for f in fractions], atol=1e-14)
+    for i in range(2):
+        assert app.entries[f"beam{i}.manual_shine_through_fraction"].cget("text_color") == app._entry_text_color
+    test.tab("Assumptions")
+    stopping_layout(test, "common")
+
+    config = app._config_document()
+    config["controls"]["beam0_shine_through"] = "suzuki"
+    beam2_power = config["inputs"]["beam1"]["power_MW"]
+    config["inputs"]["beam1"]["power_MW"] = 0
+    path = test.work / "mixed.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    with patch.object(gui.messagebox, "askyesno") as confirmation:
+        test.dialog(app._load_config, "askopenfilename", path)
+        confirmation.assert_not_called()
+    assert test.app._config_document() == config and menu.get() == "Mixed (legacy)"
+    assert not app._running and app.last_result is common
+    test.dialog(app._save_config, "asksaveasfilename", path)
+    assert read_json(path) == config
+    assert app._run()
+    mixed_off = test.solved(common)
+    assert mixed_off.op.feasible and mixed_off.model.beams[1].power_MW == 0
+    assert "NBI stopping model: Mixed (legacy) · NBI-1 Suzuki · NBI-2 Manual" in test.assumptions()
+    assert [b.shine_through_model for b in mixed_off.model.beams] == ["suzuki", "manual"]
+    assert app.entries["beam0.manual_shine_through_fraction"].cget("text_color") != app._entry_text_color
+    assert app.entries["beam1.manual_shine_through_fraction"].cget("text_color") != app._entry_text_color
+    with patch.object(gui.messagebox, "askyesno", return_value=False) as confirmation:
+        menu._dropdown_callback("Janev")
+        confirmation.assert_called_once()
+    assert app._config_document() == config and menu.get() == "Mixed (legacy)"
+    assert not app.result_input_notice.winfo_manager()
+    test.edit({"beam1.power_MW": beam2_power})
+    assert app.entries["beam1.manual_shine_through_fraction"].cget("text_color") == app._entry_text_color
+    assert app._run()
+    mixed = test.solved(mixed_off)
+    assert mixed.op.feasible
+    assert [(b.shine_through_model, b.manual_shine_through_fraction) for b in mixed.model.beams] == [
+        ("suzuki", .17), ("manual", .31)]
+    np.testing.assert_allclose(mixed.op.f_capture[1], 1 - fractions[1], atol=1e-14)
+    stopping_layout(test, "mixed")
+
+    record = test.work / "mixed-record.json"
+    test.dialog(app._export_json, "asksaveasfilename", record)
+    with patch.object(gui.messagebox, "askyesno", return_value=True) as confirmation:
+        menu._dropdown_callback("Janev")
+        confirmation.assert_called_once()
+    assert menu.get() == "Janev" and not app.mixed_stopping_note.winfo_manager()
+    assert app._config_document()["controls"]["beam0_shine_through"] == "janev_suzuki"
+    assert app._config_document()["controls"]["beam1_shine_through"] == "janev_suzuki"
+    assert app.last_result is mixed and app.result_input_notice.winfo_manager()
+    assert "NBI-1 Suzuki · NBI-2 Manual" in test.assumptions()
+    test.dialog(app._import_json, "askopenfilename", record)
+    resumed = test.solved(mixed)
+    assert menu.get() == "Mixed (legacy)" and model_state(resumed.model) == model_state(mixed.model)
+    app._save_settings()
+    (test.work / "mixed-settings.json").write_bytes(test.settings.read_bytes())
+    with patch.object(gui.messagebox, "askyesno") as confirmation:
+        app.preset_buttons["TCV"].invoke()
+        confirmation.assert_not_called()
+    reset = test.solved(resumed)
+    assert menu.get() == "Suzuki" and model_state(reset.model) == model_state(nominal.model)
+    print("Common manual fractions, zero-power reactivation, mixed import/export, confirmation and reset passed",
+          flush=True)
+
+
+def stopping_restart(test):
+    restored = test.solved()
+    assert test.app.stopping_selector.get() == "Mixed (legacy)"
+    assert [(b.shine_through_model, b.manual_shine_through_fraction) for b in restored.model.beams] == [
+        ("suzuki", .17), ("manual", .31)]
+    assert restored.op.feasible and not test.app.result_input_notice.winfo_manager()
+    print("Saved mixed stopping session restarted with both models and fractions", flush=True)
+
+
 def applicability(test):
     app = test.app
     test.edit(DRAFT_GEOMETRY | {
@@ -482,8 +666,10 @@ def applicability(test):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshots", type=Path, help="Optional directory for Tk screenshots")
-    parser.add_argument("--case", choices=("all", "presets", "workflow", "applicability"), default="all")
-    parser.add_argument("--phase", choices=("presets", "workflow", "draft_restart", "records_and_recovery", "restart", "applicability"),
+    parser.add_argument("--case", choices=("all", "presets", "workflow", "stopping", "applicability"), default="all")
+    parser.add_argument("--phase", choices=("presets", "legacy_preset", "legacy_preset_restart", "workflow",
+                                          "draft_restart", "records_and_recovery", "restart", "stopping",
+                                          "stopping_restart", "applicability"),
                         help=argparse.SUPPRESS)
     parser.add_argument("--work", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -491,7 +677,8 @@ def main():
         if args.work is None:
             parser.error("--phase requires --work")
         test = Acceptance(args.work, args.screenshots,
-                          short_scan=args.phase in ("presets", "records_and_recovery"))
+                          short_scan=args.phase in ("presets", "legacy_preset", "legacy_preset_restart",
+                                                        "records_and_recovery", "stopping", "stopping_restart"))
         globals()[args.phase](test)
         test.close()
         raise AssertionError("The window close callback did not exit")
@@ -499,8 +686,9 @@ def main():
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
     sequences = {
-        "presets": ("presets",),
+        "presets": ("presets", "legacy_preset", "legacy_preset_restart"),
         "workflow": ("workflow", "draft_restart", "records_and_recovery", "restart"),
+        "stopping": ("stopping", "stopping_restart"),
         "applicability": ("applicability",),
     }
     wanted = sequences if args.case == "all" else (args.case,)
@@ -509,10 +697,14 @@ def main():
             work = Path(folder) / case
             work.mkdir()
             for phase in sequences[case]:
-                if phase == "records_and_recovery":
+                if phase in ("records_and_recovery", "legacy_preset"):
                     # Start import from a fresh Tk session. The restore check
                     # then consumes settings written by the real close path.
                     (work / "settings.json").unlink()
+                if phase == "legacy_preset_restart":
+                    (work / "settings.json").write_bytes((work / "legacy-settings.json").read_bytes())
+                if phase == "stopping_restart":
+                    (work / "settings.json").write_bytes((work / "mixed-settings.json").read_bytes())
                 cmd = [sys.executable, "-B", "-m", "benchmarks.release_acceptance",
                        "--phase", phase, "--work", str(work)]
                 if screenshots:

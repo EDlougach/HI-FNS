@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — HI-FNS 0.2.0
+
+- Grouped shared controls under Models and added a common NBI stopping selector. Legacy mixed models remain usable and switching them to one model requires confirmation.
+- Renamed the built-in DANTE preset to PONTE to match HOT-JASS. Its physical inputs are unchanged. Legacy files remain readable. [Configuration compatibility](docs/CONFIGURATION.md)
+
 ## 0.1.0
 
 First basic Linux source release of the verified application at revision `81aa8e6`. The HI-FNS application version is independent of the pinned hotjass library version **v0.9.0** and the machine configuration schema **1**. The project has no existing HI-FNS Git tags or application package version to continue.

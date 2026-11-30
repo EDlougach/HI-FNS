@@ -154,7 +154,7 @@ REFERENCES = {
 # maps to a *list* of (citation, url) rows, so a device can carry more than
 # one reference (e.g. TCV: the device paper plus its NBI upgrade paper).
 MACHINE_REFERENCES = {
-    "DANTE": [("DANTE - internal low-aspect design point; no external publication.", "")],
+    "PONTE": [("PONTE - internal low-aspect design point; no external publication.", "")],
     "ITER": [("ITER Physics Basis, Ch. 1, Nucl. Fusion 39 (1999) 2137 - device description & parameters",
               _scholar("ITER Physics Basis 1999 Nuclear Fusion 39 2137 overview"))],
     "JET": [("Rebut, Bickerton & Keen, Nucl. Fusion 25 (1985) 1011 - the JET project & its prospects",
@@ -197,6 +197,7 @@ class Result:
     model: HotJassModel | None = None
     device: str = ""
     mode: str = "Operating point"
+    original_preset: str | None = None
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -247,9 +248,10 @@ class HIJassApp(ctk.CTk):
     # All 6 devices share the same peaking defaults (density_peaking=0.1,
     # temp_peaking(_i)=1.0) -- chosen after direct comparison across presets.
     # profile_averaging itself is per-device (user-tested, not aspect-ratio
-    # derived): ON for ITER/JET/T-15MD, OFF for DANTE/ST40/TCV.
+    # derived): ON for ITER/JET/T-15MD, OFF for PONTE/ST40/TCV.
+    PRESET_ALIASES = {"DANTE": "PONTE"}
     PLASMA_PRESETS = {
-        "DANTE": {
+        "PONTE": {
             "major_radius": 0.65, "minor_radius": 0.35, "elongation": 2.2,
             "triangularity": -0.40, "effective_charge": 1.5, "toroidal_field": 1.5,
             "plasma_current_MA": 1.5, "central_density": 1.33e20,
@@ -318,16 +320,16 @@ class HIJassApp(ctk.CTk):
     # device's real injected power is split across two beamlines (species,
     # energy, and direction alike) is itself a device fact (e.g. JET and
     # ITER each split one species across two real co-current injector
-    # boxes; DANTE deliberately uses two different species; TCV's two real
+    # boxes; PONTE deliberately uses two different species; TCV's two real
     # beams are deliberately counter-injected relative to each other, sec.
     # E2). T-15MD uses two hydrogen beams with three energy components each.
     # "tangency_m" maps each zero-based beam index to its HOT-JASS (R, Z)
-    # in metres, with DANTE using the PONTE coordinates.
-    # JET/TCV/DANTE are cross-checked against the sourced shots in
+    # in metres.
+    # JET/TCV/PONTE are cross-checked against the sourced shots in
     # docs/Validation/HI-Jass_validation.md (sec. E); ITER/ST40/T-15MD are
     # not validated anywhere in this repo -- see that section's caveats.
     MACHINE_HEATING_PRESETS = {
-        "DANTE": {"beams": [("D", 10.0, 120.0, True), ("T", 0.0, 180.0, False)],
+        "PONTE": {"beams": [("D", 10.0, 120.0, True), ("T", 0.0, 180.0, False)],
                   "ecrh_MW": 2.0, "icrh_MW": 2.5,
                   "tangency_m": {0: (0.65, 0.0), 1: (0.65, 0.0)}},
         "ITER": {"beams": [("D", 16.5, 1000.0, True), ("D", 16.5, 1000.0, True)],
@@ -365,7 +367,7 @@ class HIJassApp(ctk.CTk):
             },
             "beam": {"beam_width_m": 0.0, "beam_height_m": 0.0, "vertical_angle_deg": 0.0},
         },
-        "DANTE": {"orbit_model": "ST orbits - P_phi orbit boundary", "shine_through_model": "Suzuki",
+        "PONTE": {"orbit_model": "ST orbits - P_phi orbit boundary", "shine_through_model": "Suzuki",
                   "cx_loss_fraction": 0.0},
         "ITER": {"orbit_model": "Large-aspect (q* rho_Li)", "shine_through_model": "Janev"},
         "JET": {"orbit_model": "ST orbits - pitch-resolved", "shine_through_model": "Janev"},
@@ -508,9 +510,9 @@ class HIJassApp(ctk.CTk):
         self._last_infeasible_key: str | None = None
         self._applied_snapshot: dict[str, str] = {}
         self._saved = self._load_settings()
-        self.active_device = self._saved.get("_active_device", "NEW MACHINE")
-        self._original_preset = self._saved.get(
-            "_original_preset", self.active_device if self.active_device in self.PLASMA_PRESETS else None)
+        name = self._saved.get("_active_device", "NEW MACHINE")
+        self.active_device, self._original_preset = self._restore_machine_identity(
+            name, self._saved.get("_original_preset", name))
         self._config_revision = 0
         self._running_input_state = None
         self._solved_input_state = None
@@ -532,6 +534,9 @@ class HIJassApp(ctk.CTk):
         for var in (self.confinement_var, self.profile_var, self.cx_model_var, self.rotation_model_var,
                     self.alpha_var, self.shine_var_0, self.shine_var_1):
             var.trace_add("write", self._sync_inactive_inputs)
+        for var in (self.shine_var_0, self.shine_var_1):
+            var.trace_add("write", self._sync_stopping_selector)
+        self._sync_stopping_selector()
         for key in ("beam0.power_MW", "beam1.power_MW", "aux.p_ecrh_MW", "aux.p_icrh_MW"):
             self.entries[key].cget("textvariable").trace_add("write", self._sync_inactive_inputs)
         self._sync_inactive_inputs()
@@ -591,7 +596,7 @@ class HIJassApp(ctk.CTk):
         self.new_machine_btn = ctk.CTkButton(presets.body, text="NEW MACHINE", command=self._new_machine)
         self.new_machine_btn.grid(row=0, column=0, columnspan=4, padx=3, pady=3, sticky="ew")
         self.preset_buttons: dict[str, ctk.CTkButton] = {}
-        positions = (("DANTE", 1, 0, 2), ("JET", 1, 2, 2), ("ST40", 2, 0, 1),
+        positions = (("PONTE", 1, 0, 2), ("JET", 1, 2, 2), ("ST40", 2, 0, 1),
                      ("ITER", 2, 1, 1), ("T-15MD", 2, 2, 1), ("TCV", 2, 3, 1))
         for name, line, column, span in positions:
             btn = ctk.CTkButton(presets.body, text=name, width=62, command=lambda n=name: self._apply_preset(n))
@@ -614,22 +619,16 @@ class HIJassApp(ctk.CTk):
         plasma.grid(row=row, column=0, sticky="ew", pady=4)
         self._add_entries(plasma.body, "plasma", self._plasma_defaults())
         n_plasma_fields = len(self.PLASMA_FIELDS)
+        self._add_entries(plasma.body, "plasma", [
+            ("q0 (assumed, dimensionless)", "q0", self.MODEL_PRESETS["defaults"]["plasma"]["q0"]),
+        ], start_row=n_plasma_fields)
+        ctk.CTkLabel(plasma.body, text="Assumed input to orbit and current models", anchor="w").grid(
+            row=n_plasma_fields + 1, column=0, columnspan=2, padx=8, sticky="w")
         self.profile_var = ctk.BooleanVar(value=self._saved.get("_profile_averaging", False))
         ctk.CTkCheckBox(
             plasma.body, text="profile-corrected 0-D (central n_e in; <T> + T0 out)",
             variable=self.profile_var,
-        ).grid(row=n_plasma_fields, column=0, columnspan=2, padx=8, pady=4, sticky="w")
-        self.equip_var = ctk.BooleanVar(value=self._saved.get("_equipartition", True))
-        ctk.CTkCheckBox(
-            plasma.body, text="e-i equipartition (couple Te, Ti)", variable=self.equip_var,
-        ).grid(row=n_plasma_fields + 1, column=0, columnspan=2, padx=8, pady=4, sticky="w")
-        self.alpha_var = ctk.BooleanVar(value=self._saved.get("_alpha_heating", False))
-        ctk.CTkCheckBox(
-            plasma.body, text="alpha self-heating (P_a into Te, Ti)", variable=self.alpha_var,
         ).grid(row=n_plasma_fields + 2, column=0, columnspan=2, padx=8, pady=4, sticky="w")
-        self._add_entries(plasma.body, "models", [
-            ("f_alpha (confined fraction 0-1)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
-        ], start_row=n_plasma_fields + 3)
         row += 1
 
         beam_defaults = self.MODEL_PRESETS["defaults"]["beam"]
@@ -656,39 +655,34 @@ class HIJassApp(ctk.CTk):
                                                       SHINE_MODEL_TO_LABEL.get(beam.shine_through_model, "Riviere")))
             setattr(self, f"shine_var_{beam_index}", var)
             r = len(section.body.grid_slaves()) // 2
-            ctk.CTkLabel(section.body, text="Shine-through model", anchor="w").grid(
-                row=r, column=0, columnspan=2, padx=8, pady=(8, 2), sticky="w")
-            shine_selector = ctk.CTkSegmentedButton(
-                section.body, values=list(SHINE_LABEL_TO_MODEL), variable=var,
-            )
-            for column in range(len(SHINE_LABEL_TO_MODEL)):
-                shine_selector.grid_columnconfigure(column, uniform="shine")
-            shine_selector.grid(row=r + 1, column=0, columnspan=2, padx=8, pady=(0, 2), sticky="ew")
             dir_var = ctk.StringVar(value=self._saved.get(
                 f"beam{beam_index}._dir", "co" if beam.co_current else "counter"))
             setattr(self, f"beam_dir_var_{beam_index}", dir_var)
             ctk.CTkLabel(section.body, text="Injection vs Ip", anchor="w").grid(
-                row=r + 2, column=0, padx=8, pady=(6, 2), sticky="w")
+                row=r, column=0, padx=8, pady=(6, 2), sticky="w")
             ctk.CTkSegmentedButton(
                 section.body, values=["co", "counter"], variable=dir_var,
-            ).grid(row=r + 2, column=1, padx=8, pady=(6, 2), sticky="ew")
+            ).grid(row=r, column=1, padx=8, pady=(6, 2), sticky="ew")
             ctk.CTkLabel(section.body, text="Full aperture W × H. W = H = 0 selects a pencil beam. "
                          "Positive tilt rises along the beam.", wraplength=296,
                          justify="left", anchor="w").grid(
-                row=r + 3, column=0, columnspan=2, padx=8, pady=(2, 0), sticky="w")
+                row=r + 1, column=0, columnspan=2, padx=8, pady=(2, 0), sticky="w")
             row += 1
 
-        # "Losses" groups every "how is this computed" selector (confinement
-        # time, first-orbit loss, charge-exchange loss) in one place, right
-        # below the two NBI sections whose power these losses act on --
-        # separated from the plain physics toggles now living in "Plasma"
-        # (profile-corrected 0-D, e-i equipartition, alpha self-heating),
-        # which aren't loss mechanisms. Shine-through's own selector stays
-        # inline in each NBI-n section (already compact there).
-        losses = CollapsibleSection(rail, "Losses", expanded=False)
-        losses.grid(row=row, column=0, sticky="ew", pady=4)
-        ctk.CTkLabel(losses.body, text="Confinement", anchor="w").grid(
+        models = CollapsibleSection(rail, "Models", expanded=False)
+        models.grid(row=row, column=0, sticky="ew", pady=4)
+        ctk.CTkLabel(models.body, text="NBI stopping model", anchor="w").grid(
             row=0, column=0, padx=8, pady=4, sticky="w")
+        self.stopping_model_var = ctk.StringVar()
+        self.stopping_selector = ctk.CTkOptionMenu(
+            models.body, values=list(SHINE_LABEL_TO_MODEL), variable=self.stopping_model_var,
+            command=self._select_stopping_model,
+        )
+        self.stopping_selector.grid(row=0, column=1, padx=8, pady=4, sticky="ew")
+        self.mixed_stopping_note = ctk.CTkLabel(models.body, text="", anchor="w", justify="left",
+                                                wraplength=296)
+        ctk.CTkLabel(models.body, text="Confinement", anchor="w").grid(
+            row=2, column=0, padx=8, pady=4, sticky="w")
         saved_confinement = self._saved.get("_confinement", "Fixed tauE (input)")
         if saved_confinement not in CONFINEMENT_MODES:
             # A settings.json (or an imported run record) from before a mode
@@ -696,18 +690,18 @@ class HIJassApp(ctk.CTk):
             saved_confinement = "Fixed tauE (input)"
         self.confinement_var = ctk.StringVar(value=saved_confinement)
         ctk.CTkOptionMenu(
-            losses.body, values=list(CONFINEMENT_MODES), variable=self.confinement_var,
-        ).grid(row=0, column=1, padx=8, pady=4, sticky="ew")
-        self._add_entries(losses.body, "plasma", [
+            models.body, values=list(CONFINEMENT_MODES), variable=self.confinement_var,
+        ).grid(row=3, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        self._add_entries(models.body, "plasma", [
             ("tauE,e [s]", "tauE_e", self._saved.get("plasma.tauE_e", 0.15)),
             ("tauE,i [s]", "tauE_i", self._saved.get("plasma.tauE_i", 0.15)),
-        ], start_row=1)
-        self._add_entries(losses.body, "plasma", [
+        ], start_row=4)
+        self._add_entries(models.body, "plasma", [
             ("Confinement enhancement h", "tauE_enhancement",
              self.MODEL_PRESETS["defaults"]["plasma"]["tauE_enhancement"]),
-        ], start_row=3)
-        self.confinement_multiplier = ctk.CTkLabel(losses.body, anchor="w", text="")
-        self.confinement_multiplier.grid(row=4, column=0, columnspan=2, padx=8, sticky="w")
+        ], start_row=6)
+        self.confinement_multiplier = ctk.CTkLabel(models.body, anchor="w", text="")
+        self.confinement_multiplier.grid(row=7, column=0, columnspan=2, padx=8, sticky="w")
         enhancement_entry = self.entries["plasma.tauE_enhancement"]
         self._enhancement_text_color = enhancement_entry.cget("text_color")
         enhancement_entry.cget("textvariable").trace_add("write", self._sync_confinement_enhancement)
@@ -715,69 +709,75 @@ class HIJassApp(ctk.CTk):
         self._sync_confinement_enhancement()
         self.orbit_var = ctk.BooleanVar(value=self._saved.get("_orbit_loss", True))
         ctk.CTkCheckBox(
-            losses.body, text="First-orbit loss (direction set per NBI)", variable=self.orbit_var,
-        ).grid(row=5, column=0, columnspan=2, padx=8, pady=4, sticky="w")
-        ctk.CTkLabel(losses.body, text="Orbit model", anchor="w").grid(
-            row=6, column=0, padx=8, pady=4, sticky="w")
+            models.body, text="First-orbit loss (direction set per NBI)", variable=self.orbit_var,
+        ).grid(row=8, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ctk.CTkLabel(models.body, text="Orbit model", anchor="w").grid(
+            row=9, column=0, padx=8, pady=4, sticky="w")
         self.orbit_model_var = ctk.StringVar(
             value=self._saved.get("_orbit_model", "ST orbits - pitch-resolved"))
         ctk.CTkOptionMenu(
-            losses.body, values=list(ORBIT_MODELS), variable=self.orbit_model_var,
-        ).grid(row=6, column=1, padx=8, pady=4, sticky="ew")
-        self._add_entries(losses.body, "plasma", [
-            ("q0 (assumed, dimensionless)", "q0", self.MODEL_PRESETS["defaults"]["plasma"]["q0"]),
-        ], start_row=7)
-        ctk.CTkLabel(losses.body, text="Assumed input to orbit and current models", anchor="w").grid(
-            row=8, column=0, columnspan=2, padx=8, sticky="w")
+            models.body, values=list(ORBIT_MODELS), variable=self.orbit_model_var,
+        ).grid(row=10, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
         defaults = self.MODEL_PRESETS["defaults"]["plasma"]
-        self._add_entries(losses.body, "plasma", [
+        self._add_entries(models.body, "plasma", [
             ("Delayed orbit loss k", "delayed_loss_factor", defaults["delayed_loss_factor"]),
-        ], start_row=9)
-        self.delayed_loss_note = ctk.CTkLabel(losses.body, anchor="w", text="")
-        self.delayed_loss_note.grid(row=10, column=0, columnspan=2, padx=8, sticky="w")
+        ], start_row=11)
+        self.delayed_loss_note = ctk.CTkLabel(models.body, anchor="w", text="")
+        self.delayed_loss_note.grid(row=12, column=0, columnspan=2, padx=8, sticky="w")
         self._delayed_loss_text_color = self.entries["plasma.delayed_loss_factor"].cget("text_color")
         self.orbit_var.trace_add("write", self._sync_delayed_loss)
         self._sync_delayed_loss()
-        ctk.CTkLabel(losses.body, text="CX-loss model", anchor="w").grid(
-            row=11, column=0, padx=8, pady=4, sticky="w")
+        ctk.CTkLabel(models.body, text="CX-loss model", anchor="w").grid(
+            row=13, column=0, padx=8, pady=4, sticky="w")
         self.cx_model_var = ctk.StringVar(
             value=self._saved.get("_cx_model", "Manual fraction"))
         ctk.CTkOptionMenu(
-            losses.body, values=list(CX_MODELS), variable=self.cx_model_var,
-        ).grid(row=11, column=1, padx=8, pady=4, sticky="ew")
-        self._add_entries(losses.body, "models", [
+            models.body, values=list(CX_MODELS), variable=self.cx_model_var,
+        ).grid(row=14, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        self._add_entries(models.body, "models", [
             ("CX loss fraction (0-1)", "cx_loss_fraction",
              self._saved.get("models.cx_loss_fraction", 0.1)),
             ("CX: n0/ne (manual n0)", "cx_n0_over_ne",
              self._saved.get("models.cx_n0_over_ne", 1.0e-5)),
             ("CX: n0_LCFS/ne (penetration)", "cx_n0_lcfs_over_ne",
              self._saved.get("models.cx_n0_lcfs_over_ne", 0.02)),
-        ], start_row=12)
-        ctk.CTkLabel(losses.body, text="Rotation model", anchor="w").grid(
-            row=15, column=0, padx=8, pady=4, sticky="w")
+        ], start_row=15)
+        ctk.CTkLabel(models.body, text="Rotation model", anchor="w").grid(
+            row=18, column=0, padx=8, pady=4, sticky="w")
         self.rotation_model_var = ctk.StringVar(
             value=self._saved.get("_rotation_model", "Off"))
         ctk.CTkOptionMenu(
-            losses.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
-        ).grid(row=15, column=1, padx=8, pady=4, sticky="ew")
-        self._add_entries(losses.body, "models", [
+            models.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
+        ).grid(row=19, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        self._add_entries(models.body, "models", [
             ("v_phi manual [m/s] (+=co)", "manual_v_phi_m_s",
              self._saved.get("models.manual_v_phi_m_s", 0.0)),
             ("tau_phi / tauE,i (mom. balance)", "tau_phi_over_tauEi",
              self._saved.get("models.tau_phi_over_tauEi", 1.0)),
-        ], start_row=16)
+        ], start_row=20)
         self.beam_beam_var = ctk.BooleanVar(value=self._saved.get("_beam_beam", False))
         ctk.CTkCheckBox(
-            losses.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
-        ).grid(row=18, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+            models.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
+        ).grid(row=22, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         self.cm_energy_var = ctk.BooleanVar(
             value=self._saved.get("_cm_energy_correction", defaults["cm_energy_correction"]))
         ctk.CTkCheckBox(
-            losses.body, text="Centre-of-mass beam cross-sections", variable=self.cm_energy_var,
-        ).grid(row=19, column=0, columnspan=2, padx=8, pady=4, sticky="w")
-        ctk.CTkLabel(losses.body, text="D–T / D–D beam-target and enabled beam–beam fusion",
+            models.body, text="Centre-of-mass beam cross-sections", variable=self.cm_energy_var,
+        ).grid(row=23, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ctk.CTkLabel(models.body, text="D–T / D–D beam-target and enabled beam–beam fusion",
                      wraplength=306, justify="left", anchor="w").grid(
-            row=20, column=0, columnspan=2, padx=8, sticky="w")
+            row=24, column=0, columnspan=2, padx=8, sticky="w")
+        self.equip_var = ctk.BooleanVar(value=self._saved.get("_equipartition", True))
+        ctk.CTkCheckBox(
+            models.body, text="e-i equipartition (couple Te, Ti)", variable=self.equip_var,
+        ).grid(row=25, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        self.alpha_var = ctk.BooleanVar(value=self._saved.get("_alpha_heating", False))
+        ctk.CTkCheckBox(
+            models.body, text="alpha self-heating (P_a into Te, Ti)", variable=self.alpha_var,
+        ).grid(row=26, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        self._add_entries(models.body, "models", [
+            ("f_alpha (confined fraction 0-1)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
+        ], start_row=27)
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -838,6 +838,32 @@ class HIJassApp(ctk.CTk):
         entry.configure(text_color=self._delayed_loss_text_color if active else ("gray42", "gray58"))
         self.delayed_loss_note.configure(text=(
             "0 = off, 1 = nominal, above 1 = enhanced" if active else "Inactive while first-orbit losses are off"))
+
+    @staticmethod
+    def _stopping_models_text(first, second):
+        return first if first == second else f"Mixed (legacy) · NBI-1 {first} · NBI-2 {second}"
+
+    def _sync_stopping_selector(self, *_):
+        first, second = self.shine_var_0.get(), self.shine_var_1.get()
+        if first == second:
+            self.stopping_model_var.set(first)
+            self.mixed_stopping_note.grid_forget()
+        else:
+            self.stopping_model_var.set("Mixed (legacy)")
+            self.mixed_stopping_note.configure(text=f"NBI-1: {first}   ·   NBI-2: {second}")
+            self.mixed_stopping_note.grid(row=1, column=0, columnspan=2, padx=8, sticky="w")
+
+    def _select_stopping_model(self, label):
+        first, second = self.shine_var_0.get(), self.shine_var_1.get()
+        if first != second and not messagebox.askyesno(
+                "Replace legacy stopping models?",
+                f"NBI-1 currently uses {first} and NBI-2 uses {second}. "
+                f"Use {label} for both beams on the next run?",
+                parent=self):
+            self._sync_stopping_selector()
+            return
+        self.shine_var_0.set(label)
+        self.shine_var_1.set(label)
 
     def _sync_inactive_inputs(self, *_):
         def dim(key, active):
@@ -1389,11 +1415,13 @@ class HIJassApp(ctk.CTk):
         self.status.configure(text="Running…", text_color="gray")
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
-        threading.Thread(target=self._worker, args=(model, self.active_device, self.mode), daemon=True).start()
+        threading.Thread(target=self._worker,
+                         args=(model, self.active_device, self.mode, self._original_preset),
+                         daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
-    def _worker(self, model, device, mode):
+    def _worker(self, model, device, mode, original_preset):
         try:
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
@@ -1406,6 +1434,7 @@ class HIJassApp(ctk.CTk):
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
                 volume_m3=model.plasma_volume(), model=model, device=device, mode=mode,
+                original_preset=original_preset,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -2890,6 +2919,9 @@ class HIJassApp(ctk.CTk):
         lines.append("Beam co/counter labels are relative to Ip. Safety factors use field and current magnitudes.")
         lines.append("The shared solver evaluates birth pitch using the signed fields and beam direction.")
         lines.append("Finite aperture: a Gaussian ray bundle truncated at the full elliptic duct outline (2 sigma).")
+        stopping = self._stopping_models_text(*(SHINE_MODEL_TO_LABEL.get(b.shine_through_model, b.shine_through_model)
+                                               for b in model.beams))
+        lines.append(f"NBI stopping model: {stopping}.")
         lines.append("Traced shine-through is ray-weighted. Manual shine-through prescribes total capture.")
         lines.append("Aggregate prompt orbit loss uses the beam axis. Consistent ST birth profiles use ray-wise survival.")
         lines.append("The neutral preview traces the full-energy axis chord. Beamline totals use all solver components.")
@@ -3206,7 +3238,15 @@ class HIJassApp(ctk.CTk):
             self.entries[key].delete(0, "end")
             self.entries[key].insert(0, str(value))
 
+    def _restore_machine_identity(self, name, preset):
+        # Explicit custom names are independent of preset provenance.
+        resolved = self.PRESET_ALIASES.get(preset, preset) if isinstance(preset, str) else None
+        if resolved not in self.PLASMA_PRESETS:
+            return name, None
+        return (resolved if name == preset else name), resolved
+
     def _apply_preset(self, name: str):
+        name = self.PRESET_ALIASES.get(name, name)
         preset = self.PLASMA_PRESETS[name]
         non_entry_keys = ("profile_averaging", "confinement_mode")
         for field, value in preset.items():
@@ -3218,7 +3258,7 @@ class HIJassApp(ctk.CTk):
         # without their own "profile_averaging" key turn the checkbox off.
         self.profile_var.set(bool(preset.get("profile_averaging", False)))
         # Confinement scaling appropriate to this device's aspect ratio, so
-        # e.g. switching DANTE -> ITER doesn't leave an ST-fit Kaye scaling
+        # e.g. switching PONTE -> ITER doesn't leave an ST-fit Kaye scaling
         # active on a conventional-aspect machine.
         confinement_mode = preset.get("confinement_mode", "Fixed tauE (input)")
         if confinement_mode not in CONFINEMENT_MODES:
@@ -3426,8 +3466,9 @@ class HIJassApp(ctk.CTk):
         name = document["machine_name"]
         if not isinstance(name, str) or not name.strip() or any(c in name for c in "\r\n"):
             raise ValueError("machine_name must be a non-empty single line")
-        preset = document.get("original_preset")
-        if preset is not None and (not isinstance(preset, str) or preset not in self.PLASMA_PRESETS):
+        original_preset = document.get("original_preset")
+        name, preset = self._restore_machine_identity(name.strip(), original_preset)
+        if original_preset is not None and preset is None:
             raise ValueError("original_preset must name an existing HI-FNS preset")
         if document["units"] != self.CONFIG_UNITS:
             raise ValueError("Unsupported configuration units")
@@ -3482,7 +3523,7 @@ class HIJassApp(ctk.CTk):
         errors = HIJassApp._apply_inputs(staged, HotJassModel(), allow_unset=True)
         if errors:
             raise ValueError(", ".join(errors))
-        return entries, controls, name.strip(), preset
+        return entries, controls, name, preset
 
     def _save_config(self):
         try:
@@ -3556,6 +3597,7 @@ class HIJassApp(ctk.CTk):
             "generated": datetime.now().isoformat(timespec="seconds"),
             "git_sha": self._git_sha(),
             "device": result.device,
+            "original_preset": result.original_preset,
             "mode": result.mode,
             "plasma": dataclasses.asdict(model.plasma),
             "beams": [dataclasses.asdict(b) for b in model.beams],
@@ -3692,8 +3734,9 @@ class HIJassApp(ctk.CTk):
                          beam.get("shine_through_model", "manual"))
             getattr(self, f"beam_dir_var_{i}").set("co" if beam.get("co_current", True) else "counter")
 
-        self.active_device = record.get("device", "custom")
-        self._original_preset = self.active_device if self.active_device in self.PLASMA_PRESETS else None
+        name = record.get("device", "custom")
+        self.active_device, self._original_preset = self._restore_machine_identity(
+            name, record.get("original_preset", name))
         self._highlight_active_preset()
         if self._run():
             self.status.configure(text=f"Loaded {Path(path).name}", text_color="gray")

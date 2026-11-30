@@ -27,6 +27,19 @@ Every input key is present. Use JSON `null` for explicitly blank entries. The dr
 
 ## Compatibility
 
+The common **NBI stopping model** selector writes its chosen code to both
+`beam0_shine_through` and `beam1_shine_through`. Version 1 retains both
+fields. If a configuration, saved session, or run record has different
+values, HI-FNS displays **Mixed (legacy)** and preserves both models,
+including for an off beamline. Selecting a common model requires confirmation.
+Each beamline keeps its own manual fraction.
+
+
+PONTE is the current built-in preset identifier. Version 1 accepts legacy `"original_preset": "DANTE"` and saves it as `"PONTE"`. A matching built-in display name is updated along with it. Other machine names, including a custom machine called DANTE with no preset provenance, are preserved.
+
+New run records carry `original_preset` from the solved snapshot, using `null` for a custom machine. Older run records and saved sessions without that field use their exact built-in device name to infer the preset. In those older files an exact DANTE name is treated as the legacy built-in identifier.
+
+
 **Run record (JSON)** writes the solved model and calculated quantities. It records model magnitudes and direction flags separately and includes effective beam-component powers. Machine configuration retains the editable signed entries and raw shares. **Load run record (JSON)...** accepts supported older HI-FNS run records, supplies defaults for later fields such as direction flags and beam aperture, and recalculates the point. Keep the original file if you need its historical outputs.
 
 Version 1 rejects unknown schema versions and missing or extra keys. Direct HOT-JASS JSON import remains deferred. Local session settings are managed separately by the application.

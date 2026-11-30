@@ -59,10 +59,10 @@ dependency. The shell launcher invokes pip on each launch. To start directly fro
 ## First run: a short workflow
 
 1. **Start with a device preset.** The left-hand **Presets** section offers
-   DANTE, ITER, JET, ST40, T-15MD, and TCV. A preset fills plasma, heating,
+   PONTE, ITER, JET, ST40, T-15MD, and TCV. A preset fills plasma, heating,
    beam, and model settings with representative values. Selecting a preset
    applies it and starts a run automatically.
-2. **Inspect the inputs.** Expand **Plasma**, **NBI-1**, **NBI-2**, **Losses**,
+2. **Inspect the inputs.** Expand **Plasma**, **NBI-1**, **NBI-2**, **Models**,
    and **Aux heating (ECRH / ICRH)** as needed. Check units, densities,
    confinement assumptions, beam energies, powers, directions, and tangency
    coordinates before interpreting the run.
@@ -119,11 +119,12 @@ inputs manageable; the input rail itself scrolls independently.
 
 - **Presets** -- load representative machine and beam settings.
 - **Plasma** -- geometry, field, current, densities, peaking, species mix, and
-  the profile, equipartition, and alpha-heating options.
+  profile averaging, and the assumed q0 for orbit and current evaluation.
 - **NBI-1 / NBI-2** -- beam species, injected power and energy, tangency point,
-  stopping model, injection direction, and manual shine-through fraction.
-- **Losses** -- confinement choice and fixed times, first-orbit-loss toggle and
-  orbit model, and charge-exchange-loss model.
+  injection direction, and individual manual shine-through fraction.
+- **Models** — common NBI stopping model, confinement, prompt and delayed orbit losses,
+  charge exchange, rotation, equipartition, alpha heating, COM correction,
+  and beam–beam fusion. A legacy mixed stopping pair is shown with both model names.
 - **Aux heating (ECRH / ICRH)** -- auxiliary input powers and fractions
   assigned to electrons and ions.
 
@@ -346,7 +347,7 @@ The latter two are more model-dependent than a manual fraction. The
 penetration model and background-neutral rates are approximate; check the
 Assumptions tab and the shared physics manual before using these options quantitatively.
 
-The Losses section also provides **Rotation model** choices: **Off**,
+The Models section also provides **Rotation model** choices: **Off**,
 **Manual \(v_\phi\)**, and **Momentum balance**. Manual velocity is entered in
 m/s, with positive values co-current. Momentum balance uses a specified
 \(\tau_\phi/\tau_{E,i}\) ratio and is a simplified estimate, not a validated
