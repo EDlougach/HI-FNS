@@ -598,9 +598,12 @@ class HIJassApp(ctk.CTk):
             r = len(section.body.grid_slaves()) // 2
             ctk.CTkLabel(section.body, text="Shine-through model", anchor="w").grid(
                 row=r, column=0, columnspan=2, padx=8, pady=(8, 2), sticky="w")
-            ctk.CTkSegmentedButton(
+            shine_selector = ctk.CTkSegmentedButton(
                 section.body, values=list(SHINE_LABEL_TO_MODEL), variable=var,
-            ).grid(row=r + 1, column=0, columnspan=2, padx=8, pady=(0, 2), sticky="ew")
+            )
+            for column in range(len(SHINE_LABEL_TO_MODEL)):
+                shine_selector.grid_columnconfigure(column, uniform="shine")
+            shine_selector.grid(row=r + 1, column=0, columnspan=2, padx=8, pady=(0, 2), sticky="ew")
             dir_var = ctk.StringVar(value=self._saved.get(
                 f"beam{beam_index}._dir", "co" if beam.co_current else "counter"))
             setattr(self, f"beam_dir_var_{beam_index}", dir_var)
@@ -1468,6 +1471,7 @@ class HIJassApp(ctk.CTk):
         if keep:
             ws, ns, cs = zip(*keep)
             slices, _ = ax.pie(ws, colors=cs, startangle=90)
+            ax.set_aspect("equal", adjustable="box")
             total = sum(ws)
             labels = [f"{name}: {power:.2f} MW ({power / total:.0%})"
                       for name, power in zip(ns, ws)]
@@ -1500,15 +1504,32 @@ class HIJassApp(ctk.CTk):
         try:
             sankey = Sankey(ax=ax, unit=" MW", format="%.2f", scale=1.0 / P_inj,
                             gap=0.5, radius=0.08, shoulder=0.03)
-            sankey.add(flows=flows, labels=labels, orientations=orientations,
-                       pathlengths=pathlengths, facecolor="#3b6fb0", edgecolor="black", lw=0.6)
-            diagrams = sankey.finish()
-            # Sankey fixes both axis limits before choosing datalim adjustment.
-            # Fit the axes box instead so those limits and equal scales both hold.
+            sankey.add(flows=flows, orientations=orientations, pathlengths=pathlengths,
+                       facecolor="#3b6fb0", edgecolor="black", lw=0.6)
+            # Use the Sankey's extents directly. finish() selects datalim
+            # adjustment even though it sets both limits explicitly.
+            left, right, bottom, top = sankey.extent
+            height = top - bottom
+            side = max(0.52 * height, (1.9 * height - (right - left)) / 2)
             ax.set_aspect("equal", adjustable="box")
-            for bunch in diagrams:
-                for text in bunch.texts + [bunch.text]:
-                    text.set_fontsize(7)
+            ax.set_xlim(left - side, right + side)
+            ax.set_ylim(bottom - 0.23 * height, top + 0.27 * height)
+
+            diagram = sankey.diagrams[0]
+            for text in diagram.texts:
+                text.set_visible(False)
+            positions = {0: (0.02, 0.5, "left", "center")}
+            for direction, y, align in ((1, 0.98, "top"), (-1, 0.02, "bottom")):
+                branches = sorted((i for i, o in enumerate(orientations) if o == direction),
+                                  key=lambda i: diagram.tips[i][0])
+                for index, x in zip(branches, (np.linspace(0.18, 0.82, len(branches))
+                                              if len(branches) > 1 else [0.5])):
+                    positions[index] = (x, y, "center", align)
+            for i, (label, flow, tip) in enumerate(zip(labels, flows, diagram.tips)):
+                x, y, ha, va = positions.get(i, (0.98, 0.5, "right", "center"))
+                ax.annotate(f"{label}\n{abs(flow):.2f} MW", xy=tip, xytext=(x, y),
+                            textcoords="axes fraction", ha=ha, va=va, fontsize=7,
+                            arrowprops=dict(arrowstyle="-", color="0.4", lw=0.6))
         except Exception:
             ax.text(0.5, 0.5, "Sankey unavailable\nfor this operating point",
                     ha="center", va="center", fontsize=9)
@@ -1988,7 +2009,8 @@ class HIJassApp(ctk.CTk):
         ax_n.set(title=r"$n_e(\rho)$, $p_n=%.2f$" % plasma.density_peaking,
                  xlabel=r"$\rho$", ylabel=r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]")
         ax_n.grid(alpha=0.3)
-        ax_n.legend()
+        if ax_n.lines and len(ax_n.lines) > 1:
+            ax_n.legend(fontsize=8)
 
         ax_t = fig.add_subplot(242)
         ax_t.plot(rho, te_profile, label=r"$T_e$")
@@ -1996,7 +2018,7 @@ class HIJassApp(ctk.CTk):
         p_ti_show = plasma.temp_peaking if plasma.temp_peaking_i < 0 else plasma.temp_peaking_i
         ax_t.set(title="Temperature", xlabel=r"$\rho$", ylabel=r"$T$ [keV]")
         ax_t.grid(alpha=0.3)
-        ax_t.legend()
+        ax_t.legend(fontsize=8)
 
         # tau_S(rho): local thermalization time from the local n_e(rho), T_e(rho).
         # n_e and T_e can have very different peaking, so they don't reach their
@@ -2058,9 +2080,8 @@ class HIJassApp(ctk.CTk):
                 rho, density, op.Te_keV or 0.0, op.Ti_keV or 0.0, plasma.minor_radius, n0_lcfs)
             ax_n0.plot(rho, n0_profile, color="tab:blue")
             ax_n0.axvline(rho[edge_idx], color="0.6", ls="--", lw=1.0)
-            ax_n0.text(rho[edge_idx], n0_lcfs, "  LCFS ref.\n  ($\\rho$=%.2f)" % rho[edge_idx],
-                       fontsize=7, color="0.4", va="bottom")
-            ax_n0.set(title=r"$n_0(\rho)$ (penetration)",
+            ax_n0.set(title=r"$n_0(\rho)$ (penetration)" + "\n"
+                      + r"LCFS ref. $\rho=%.2f$" % rho[edge_idx],
                       xlabel=r"$\rho$", ylabel=r"$n_0$ [m$^{-3}$]")
             ax_n0.set_yscale("log")
             ax_n0.grid(alpha=0.3, which="both")
@@ -2247,7 +2268,7 @@ class HIJassApp(ctk.CTk):
         plasma = self.model.plasma
         fig = self.sum_fig
         fig.clear()
-        grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 1.25))
+        grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 1.65))
         axes = [fig.add_subplot(grid[row, col]) for row in range(3) for col in range(4)]
         density_axis = scan["n_e"] / 1e20
         theta = np.linspace(0, 2 * np.pi, 400)
@@ -2291,6 +2312,7 @@ class HIJassApp(ctk.CTk):
             ax.set_title(title, fontsize=9)
             ax.grid(alpha=0.25)
             ax.tick_params(labelsize=7)
+            ax.yaxis.get_offset_text().set_fontsize(7)
             if title == "Geometry [m]":
                 ax.set_aspect("equal", adjustable="box")
             elif index >= 8:
@@ -2300,10 +2322,10 @@ class HIJassApp(ctk.CTk):
                 ax.legend(fontsize=6, handlelength=1.0, labelspacing=0.25, borderpad=0.25)
         details = fig.add_subplot(grid[3, :])
         details.set_axis_off()
-        params = "\n".join(textwrap.fill(line, width=96, subsequent_indent="  ")
+        params = "\n".join(textwrap.fill(line, width=125, subsequent_indent="  ")
                            for line in self._summary_parameters().splitlines())
         footer = details.text(0, 0.98, params, transform=details.transAxes,
-                              fontsize=7, va="top", family="monospace")
+                              fontsize=7, va="top", family="monospace", linespacing=1.05)
         # The footer has its own row and must not squeeze the plot columns.
         footer.set_in_layout(False)
         self.sum_canvas.draw_idle()
