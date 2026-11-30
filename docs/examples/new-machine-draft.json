@@ -1,0 +1,106 @@
+{
+  "type": "HI-FNS machine configuration",
+  "schema_version": 1,
+  "machine_name": "NEW MACHINE",
+  "units": {
+    "length": "m",
+    "density": "m^-3",
+    "field": "T",
+    "plasma_current": "MA",
+    "power": "MW",
+    "beam_energy": "keV",
+    "beam_energy_shares": "percent",
+    "angle": "deg",
+    "time": "s",
+    "rotation_velocity": "m/s",
+    "other_numeric_inputs": "dimensionless"
+  },
+  "inputs": {
+    "plasma": {
+      "major_radius": null,
+      "minor_radius": null,
+      "elongation": 1.0,
+      "triangularity": 0.0,
+      "effective_charge": 1.0,
+      "toroidal_field": null,
+      "plasma_current_MA": null,
+      "density_peaking": 1.0,
+      "temp_peaking": 1.0,
+      "temp_peaking_i": -1.0,
+      "centrepost_radius": -1.0,
+      "central_density": null,
+      "n_e_min": 1e+19,
+      "n_e_max": 1.5e+20,
+      "hydrogen_fraction": 0.0,
+      "deuterium_fraction": 1.0,
+      "tritium_fraction": 0.0,
+      "tauE_e": null,
+      "tauE_i": null,
+      "tauE_enhancement": 0.0,
+      "q0": 1.0,
+      "delayed_loss_factor": 0.0
+    },
+    "models": {
+      "f_alpha": 0.0,
+      "cx_loss_fraction": 0.0,
+      "cx_n0_over_ne": 0.0,
+      "cx_n0_lcfs_over_ne": 0.0,
+      "manual_v_phi_m_s": 0.0,
+      "tau_phi_over_tauEi": 1.0
+    },
+    "beam0": {
+      "species": "D",
+      "power_MW": 0.0,
+      "beam_energy_keV": 80.0,
+      "frac_full": 100.0,
+      "frac_half": 0.0,
+      "frac_third": 0.0,
+      "tangent_R_m": null,
+      "tangent_Z_m": 0.0,
+      "beam_width_m": 0.0,
+      "beam_height_m": 0.0,
+      "vertical_angle_deg": 0.0,
+      "manual_shine_through_fraction": 0.0
+    },
+    "beam1": {
+      "species": "D",
+      "power_MW": 0.0,
+      "beam_energy_keV": 80.0,
+      "frac_full": 100.0,
+      "frac_half": 0.0,
+      "frac_third": 0.0,
+      "tangent_R_m": null,
+      "tangent_Z_m": 0.0,
+      "beam_width_m": 0.0,
+      "beam_height_m": 0.0,
+      "vertical_angle_deg": 0.0,
+      "manual_shine_through_fraction": 0.0
+    },
+    "aux": {
+      "p_ecrh_MW": 0.0,
+      "ecrh_f_e": 1.0,
+      "p_icrh_MW": 0.0,
+      "icrh_f_e": 0.5,
+      "icrh_f_i": 0.5
+    }
+  },
+  "controls": {
+    "confinement": [
+      "fixed",
+      "fixed"
+    ],
+    "orbit_model": "large_aspect",
+    "cx_model": "manual_fraction",
+    "rotation_model": "off",
+    "profile_averaging": true,
+    "enable_equipartition": false,
+    "alpha_heating": true,
+    "enable_orbit_loss": true,
+    "enable_beam_beam": false,
+    "cm_energy_correction": false,
+    "beam0_shine_through": "manual",
+    "beam0_co_current": true,
+    "beam1_shine_through": "manual",
+    "beam1_co_current": true
+  }
+}

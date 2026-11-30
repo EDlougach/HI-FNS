@@ -76,7 +76,7 @@ From the HI-FNS checkout after installing requirements, use a clean HOT-JASS che
 
 ~~~bash
 .venv/bin/python -B benchmarks/preset_scan.py --hot-jass /path/to/clean/HOT-JASS \
-  --out-dir /tmp/hi-fns-parity
+  --out-dir "$(mktemp -d)"
 xvfb-run -a -s '-screen 0 1920x1080x24' \
   .venv/bin/python -B -m benchmarks.release_acceptance
 bash -n run_hi_fns.sh

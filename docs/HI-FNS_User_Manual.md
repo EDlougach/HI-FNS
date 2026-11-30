@@ -1,5 +1,7 @@
 # About this manual
 
+For the current interface and Linux release workflow, see the [user guide](USER_GUIDE.md).
+
 This manual explains how to start and use the HI-FNS desktop application, how
 to interpret its results, and what physics is represented by those results. It
 is written for the application in this repository, not for the HOT-Jass web
@@ -21,10 +23,7 @@ when comparing calculations.
 > **Scope and caution.** HI-FNS is a compact, reduced plasma model for
 > parameter studies and comparisons. It is not a transport code, an
 > equilibrium reconstruction, an orbit-following code, or a substitute for
-> experimental analysis. Device presets are starting points, not guarantees
-> of a particular discharge. Review the Assumptions tab and the project's
-> [validation report](./Validation/HI-Jass_validation.md) before treating a
-> value as validated for a specific machine or regime.
+> experimental analysis. Device presets are starting points. Review the Assumptions tab and the [model applicability guide](MODEL_LIMITATIONS.md) before comparing a value with a specific discharge.
 
 # How to Start Working
 
@@ -55,25 +54,21 @@ python hi_fns_app.py
 
 The first launch may take longer while Python packages are installed. Internet
 access is required for the initial installation of the pinned `hotjass`
-dependency. Later launches use the installed environment unless dependencies
-are updated.
+dependency. The shell launcher invokes pip on each launch. To start directly from an installed environment, run `.venv/bin/python hi_fns_app.py`.
 
 ## First run: a short workflow
 
 1. **Start with a device preset.** The left-hand **Presets** section offers
    DANTE, ITER, JET, ST40, T-15MD, and TCV. A preset fills plasma, heating,
-   beam, and some model settings with representative values. It is a convenient
-   starting point, not a reconstruction of every experimental input. The
-   project's validation report describes its coverage; ITER, ST40, and T-15MD
-   are not validated in this repository. Selecting a preset applies it and
-   starts a run automatically.
+   beam, and model settings with representative values. Selecting a preset
+   applies it and starts a run automatically.
 2. **Inspect the inputs.** Expand **Plasma**, **NBI-1**, **NBI-2**, **Losses**,
    and **Aux heating (ECRH / ICRH)** as needed. Check units, densities,
    confinement assumptions, beam energies, powers, directions, and tangency
    coordinates before interpreting the run.
 3. **Choose a results view.** The segmented control at the top of the input
    rail switches between **Operating point** and **Scan**. The app starts in
-   Operating point mode and automatically performs a run after opening.
+   Operating point mode. A fresh launch opens an unsolved NEW MACHINE draft. A saved solved session can resume its calculation.
 4. **Click Run after changing inputs.** The fields are text inputs; editing
    them marks the inputs as changed but does not itself solve the model. Press
    either Run button to validate and compute. While the calculation is in
@@ -135,7 +130,7 @@ inputs manageable; the input rail itself scrolls independently.
 Most numerical values are entered in the displayed units. Plasma current is in
 MA; beam and auxiliary powers are in MW; beam energy is in keV; lengths are in
 metres; densities are in \(\mathrm{m}^{-3}\); and fixed energy-confinement
-times are in seconds. Species entries use D or T. D and T fractions describe
+times are in seconds. Species entries use H, D, or T. H/D/T fractions describe
 the thermal fuel mix and are not the fast-ion fractions.
 
 ## Operating point results
@@ -268,7 +263,7 @@ with prescribed shapes, not a radial transport solution.
 
 ## NBI inputs and stopping
 
-Each beam has a species (D or T), injected power \(P_{\mathrm{NB}}\), energy
+Each beam has a species (H, D, or T), injected power \(P_{\mathrm{NB}}\), energy
 \(E_b\), tangency coordinates \((R_t,Z_t)\), a stopping choice, and a
 co-current or counter-current direction relative to \(I_p\). These inputs
 describe idealized straight tangential chords through the plasma. The app's
@@ -349,8 +344,7 @@ amperes. See the pinned hotjass manual for the ST model definitions.
 
 The latter two are more model-dependent than a manual fraction. The
 penetration model and background-neutral rates are approximate; check the
-Assumptions tab and the companion [CX model note](./CX_model.tex) before
-using these options quantitatively.
+Assumptions tab and the shared physics manual before using these options quantitatively.
 
 The Losses section also provides **Rotation model** choices: **Off**,
 **Manual \(v_\phi\)**, and **Momentum balance**. Manual velocity is entered in
@@ -590,9 +584,7 @@ include:
   high-fidelity fast-ion distribution integral.
 - Rotation and isotropic fast-ion pressure are simplified diagnostics, not
   self-consistent equilibrium or stability calculations.
-- A device preset is an approximate starting configuration. The included
-  validation report describes which comparisons have been made and their
-  limitations; it does not validate every preset or operating regime.
+- A device preset is an approximate starting configuration. The release-candidate report records cross-application numerical verification and its scope.
 
 Use the model to compare trends and expose sensitivities. For design,
 operational, or safety-critical decisions, use validated specialist tools and
@@ -609,10 +601,9 @@ settings.
 Relevant project resources:
 
 - [Project README](../README.md) -- installation and project structure.
-- [HI-FNS validation report](./Validation/HI-Jass_validation.md) -- validation
-  cases, comparisons, and known discrepancies.
-- [Charge-exchange model note](./CX_model.tex) -- background-neutral and CX
-  model assumptions.
+- [Release-candidate report](../benchmarks/results/release-candidate.md) -- numerical verification and desktop acceptance.
+- [Model applicability](MODEL_LIMITATIONS.md) -- limits of the diagnostics and interpretation.
+- [Machine configuration](CONFIGURATION.md) -- input files and solved run records.
 - [hotjass v0.9.0 Physics Manual](https://github.com/EDlougach/hotjass/blob/v0.9.0/User_Manual.md)
   -- detailed physics-model documentation.
 - [hotjass package](https://github.com/EDlougach/hotjass) -- shared physics

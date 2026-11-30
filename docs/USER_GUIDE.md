@@ -1,0 +1,49 @@
+# HI-FNS user guide
+
+## Start a calculation
+
+The left input rail scrolls independently and its sections collapse. The right side displays results. **Aa** adjusts the interface scale. **Operating point** and **Scan** select the result view. Both use the same input validation and calculate the central point and density scan when you press **Run**.
+
+- **NEW MACHINE** starts an unsolved, editable draft. Give it a **Machine name** and fill in the major and minor radii, signed field and current, central density, and fixed electron and ion confinement times if using **Fixed tauE (input)**. Choose the sources of heating and fill the active beam inputs as needed. The draft starts with pure D, zero heating powers, and a generic scan interval.
+- Select **DANTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV** to reset the rail to that preset and run it automatically. After changing a value, press either **Run** button to apply the edits.
+- The application restores saved rail inputs at startup. A previously solved, unchanged session can resume its calculation automatically. An unsolved draft awaits **Run**.
+
+## Enter and check inputs
+
+| Section | Inputs and conventions |
+|---|---|
+| **Presets** | **NEW MACHINE**, six presets, **Machine name**, **Load config**, and **Save config**. |
+| **Plasma** | Enter R₀ and a in m with 0 < a < R₀, elongation, triangularity, effective charge, and centre-post radius. A nonpositive centre-post entry uses R₀ − a. Set signed B₀ in T and Iₚ in MA. Positive means counter-clockwise viewed from above. Enter central density and scan bounds in m⁻³. |
+| **Plasma profiles and fuel** | **profile-corrected 0-D** uses on-axis density and the entered peaking exponents for density and temperature. A negative ion-temperature exponent uses the electron exponent. Flat mode treats the profiles as uniform. H/D/T fractions refer to thermal fuel. With H present, the sum must be within 0.0001 of one. A positive D/T-only sum is normalized. Assumptions and Summary report the effective mix. |
+| **NBI-1 / NBI-2** | Each line has H, D, or T species, injected power in MW, full energy in keV, and **E power [%]**, **E/2 power [%]**, and **E/3 power [%]**. Shares must total 100% within 0.01 percentage points and are normalized when expanded. **Injection vs Ip** selects co- or counter-current relative to the signed plasma current. |
+| **Beam geometry** | Enter **Tangent R_t [m]** and **Tangent Z_t [m]**, full aperture width and height in m, and **Vertical tilt [deg]**. Positive tilt rises along travel. Zero width and height select a pencil beam. The **Beam geometry** view shows the axes, schematic envelopes, and representative traced rays. |
+| **Shine-through model** | **Riviere**, **Janev**, and **Suzuki** use traced stopping. **Manual** uses **Manual shine-through frac** for prescribed capture. |
+| **Losses** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. **q0 (assumed, dimensionless)** is an input to orbit and current evaluation, with range 0.3 to 20. |
+| **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
+| **Rotation and fusion** | **Rotation model** offers **Off**, **Manual v_phi** (m/s, positive co-current), and **Momentum balance** using a positive momentum confinement ratio. **Centre-of-mass beam cross-sections** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
+| **Aux heating (ECRH / ICRH)** | Powers are in MW. ECRH assigns the remainder of its electron fraction to ions. For active ICRH, the two fractions must sum to one within 0.0001. **e-i equipartition** and **alpha self-heating** are in **Plasma**. |
+
+Dimmed entries retain their values when a selected model or zero source power makes them inactive. A blank source power means off. Validation rejects malformed, non-finite, and out-of-range active inputs with specific messages beside **Run**. Fix those entries and rerun. Infeasibility is a solver outcome reported in **Dashboard** and **Assumptions**. Missing quantities appear as **N/A** or gaps in scan plots. [Model applicability](MODEL_LIMITATIONS.md)
+
+## Read the results
+
+| View | Tab | Use |
+|---|---|---|
+| Operating point | **Dashboard** | Feasibility, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
+| Operating point | **Deposition** | Full-energy beam-axis attenuation preview, radial confined birth, slowing-down estimate, and **Beam geometry**. |
+| Operating point | **Power flow** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
+| Operating point | **Profiles** | Radial density, temperatures, thermalization, geometry, fusion density, and available CX profiles. |
+| Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
+| Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions. |
+| Operating point | **Assumptions** | Effective settings and normalizations, feasibility details, and applicability warnings. |
+| Operating point | **References** | Citations for the solved models and preset where available. |
+| Scan | **Scan** | Selected quantities against central density over the entered interval. |
+| Scan | **Summary** | Multi-panel density sweep, geometry, and solved inputs. Export with **Summary PNG** or **Summary PDF**. |
+
+**Current** evaluates on first view of a solved result and reuses its cache until a new result is available. The inductive remainder can be negative, and the decomposition uses the prescribed total current.
+
+## Save inputs and results
+
+- **Save config** stores the editable rail as a version 1 input-only JSON file, including inactive values and draft blanks. **Load config** restores it and awaits **Run**.
+- **Run record (JSON)** exports the last solved result and the model inputs used for it. **Load run record (JSON)...** restores those inputs and runs again. Keep the HI-FNS revision and installed library version with a record you intend to reproduce.
+- **Displayed results are from an earlier input configuration** means the results and exports still refer to the earlier solve. Press **Run** to compute the edited or loaded inputs. [Configuration format and examples](CONFIGURATION.md)

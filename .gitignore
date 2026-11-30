@@ -18,6 +18,14 @@ docs/*
 !docs/HI-FNS_User_Manual.md
 !docs/HI-FNS_User_Manual.tex
 !docs/HI-FNS_User_Manual.pdf
+!docs/USER_GUIDE.md
+!docs/MODEL_LIMITATIONS.md
+!docs/CONFIGURATION.md
+!docs/examples/
+docs/examples/*
+!docs/examples/machine-config-v1.schema.json
+!docs/examples/new-machine-draft.json
+!docs/examples/dt-study.json
 
 # LaTeX build artifacts
 _markdown_*/
