@@ -595,6 +595,7 @@ class HIJassApp(ctk.CTk):
         ], start_row=n_plasma_fields + 3)
         row += 1
 
+        beam_defaults = self.MODEL_PRESETS["defaults"]["beam"]
         for beam_index in (0, 1):
             beam = self.model.beams[beam_index]
             section = CollapsibleSection(rail, f"NBI-{beam_index + 1}", expanded=beam_index == 0)
@@ -608,6 +609,9 @@ class HIJassApp(ctk.CTk):
                 ("Tangent R_t [m]", "tangent_R_m",
                  beam.tangent_R_m if beam.tangent_R_m is not None else self.model.plasma.major_radius),
                 ("Tangent Z_t [m]", "tangent_Z_m", beam.tangent_Z_m),
+                ("Aperture width W [m]", "beam_width_m", beam_defaults["beam_width_m"]),
+                ("Aperture height H [m]", "beam_height_m", beam_defaults["beam_height_m"]),
+                ("Vertical tilt [deg]", "vertical_angle_deg", beam_defaults["vertical_angle_deg"]),
                 ("Manual shine-through frac", "manual_shine_through_fraction",
                  beam.manual_shine_through_fraction),
             ])
@@ -631,6 +635,10 @@ class HIJassApp(ctk.CTk):
             ctk.CTkSegmentedButton(
                 section.body, values=["co", "counter"], variable=dir_var,
             ).grid(row=r + 2, column=1, padx=8, pady=(6, 2), sticky="ew")
+            ctk.CTkLabel(section.body, text="Full aperture W × H. W = H = 0 selects a pencil beam. "
+                         "Positive tilt rises along the beam.", wraplength=296,
+                         justify="left", anchor="w").grid(
+                row=r + 3, column=0, columnspan=2, padx=8, pady=(2, 0), sticky="w")
             row += 1
 
         # "Losses" groups every "how is this computed" selector (confinement
@@ -902,8 +910,16 @@ class HIJassApp(ctk.CTk):
         return self.tv_scan.get() if self.mode == "Scan" else self.tv_op.get()
 
     def _build_deposition_tab(self):
-        self.dep_fig, self.dep_canvas, holder = self._plot_area(
-            self.tv_op.tab("Deposition"), figsize=(9.5, 7.2))
+        tab = self.tv_op.tab("Deposition")
+        views = ctk.CTkFrame(tab, fg_color="transparent")
+        views.pack(fill="x", pady=(2, 0))
+        ctk.CTkLabel(views, text="View:").pack(side="left", padx=(4, 6))
+        self.dep_view_var = ctk.StringVar(value="Deposition")
+        ctk.CTkSegmentedButton(
+            views, values=["Deposition", "Beam geometry"], variable=self.dep_view_var,
+            command=lambda _: self._render_deposition(self.last_result) if self.last_result else None,
+        ).pack(side="left")
+        self.dep_fig, self.dep_canvas, holder = self._plot_area(tab, figsize=(9.5, 7.2))
         holder.pack(fill="both", expand=True)
 
     def _build_powerflow_tab(self):
@@ -1176,8 +1192,6 @@ class HIJassApp(ctk.CTk):
                     setattr(plasma, field, fraction / total)
 
         for beam_index, beam in enumerate(model.beams):
-            for field, value in defaults["beam"].items():
-                setattr(beam, field, value)
             prefix = f"beam{beam_index}"
             species = self.entries[f"{prefix}.species"].get().strip().upper() or "D"
             if species not in ("H", "D", "T"):
@@ -1190,6 +1204,19 @@ class HIJassApp(ctk.CTk):
                     setattr(beam, field, float(self.entries[f"{prefix}.{field}"].get()))
                 except ValueError:
                     errors.append(f"NBI-{beam_index + 1} {field}")
+            for label, field, low, high, units in (
+                ("aperture width", "beam_width_m", 0.0, 10.0, "m"),
+                ("aperture height", "beam_height_m", 0.0, 10.0, "m"),
+                ("vertical tilt", "vertical_angle_deg", -80.0, 80.0, "deg"),
+            ):
+                try:
+                    value = float(self.entries[f"{prefix}.{field}"].get())
+                except ValueError:
+                    value = float("nan")
+                if not np.isfinite(value) or not low <= value <= high:
+                    errors.append(f"NBI-{beam_index + 1} {label} must be finite and between {low:g} and {high:g} {units}")
+                else:
+                    setattr(beam, field, value)
             try:
                 shares = tuple(float(self.entries[f"{prefix}.{field}"].get()) for _, field in BEAM_SHARE_FIELDS)
             except ValueError:
@@ -1872,9 +1899,9 @@ class HIJassApp(ctk.CTk):
         R0, a = plasma.major_radius, plasma.minor_radius
         rcp = plasma.centrepost_radius if getattr(plasma, "centrepost_radius", -1.0) > 0.0 else None
         Rt = R0 if beam.tangent_R_m is None else max(beam.tangent_R_m, 1e-3)
-        s_ray, rho_ray, _, hit, _, y_ray = physics.tangential_chords(
+        s_ray, rho_ray, R_ray, hit, Z_ray, y_ray = physics.tangential_chords(
             R0, a, plasma.elongation, np.array([Rt]), np.array([beam.tangent_Z_m]),
-            R_centrepost_m=rcp, n_samples=n, return_z=True)
+            R_centrepost_m=rcp, n_samples=n, vertical_angle_deg=beam.vertical_angle_deg, return_z=True)
         if not hit[0]:
             return None
         s, rho, y = s_ray[0], rho_ray[0], y_ray[0]
@@ -1893,8 +1920,10 @@ class HIJassApp(ctk.CTk):
         tau = tau - tau[0]
         survival = np.exp(-tau)
         birth = ne * sigma * survival
-        return dict(s=s, survival=survival, birth=birth, Rt=Rt,
-                    entry=y[0], end=y[-1], blocked=y[-1] < 0.0)
+        post = rcp if rcp is not None else R0 - a
+        blocked = Rt < post and y[-1] < 0.0 and np.isclose(R_ray[0, -1], post)
+        return dict(s=s, survival=survival, birth=birth, Rt=Rt, y=y, R=R_ray[0], Z=Z_ray[0],
+                    entry=y[0], end=y[-1], blocked=blocked)
 
     def _orbit_cutoff_rho(self, beam, plasma):
         """Return the hard cutoff when the active model uses one."""
@@ -1938,21 +1967,11 @@ class HIJassApp(ctk.CTk):
             return None
         return power_mw
 
-    def _render_deposition(self, result: Result):
-        op = result.op
+    @staticmethod
+    def _draw_beam_top(ax, result, chords, colors):
         model = result.model
         plasma = model.plasma
-        fig = self.dep_fig
-        fig.clear()
         R0, a = plasma.major_radius, plasma.minor_radius
-        Te = op.Te_keV if self._available(op.Te_keV) else 10.0
-        colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
-        chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
-        components = model.beam_components()
-        line_losses = self._beamline_loss_fractions(self._beamline_power_stages(result))
-
-        # (1) beam geometry, torus top view --------------------------------
-        ax = fig.add_subplot(221)
         th = np.linspace(0.0, 2.0 * np.pi, 240)
         for r, st in ((R0 - a, "-"), (R0 + a, "-"), (R0, "--")):
             ax.plot(r * np.cos(th), r * np.sin(th), st, color="0.6", lw=1.0)
@@ -1973,10 +1992,12 @@ class HIJassApp(ctk.CTk):
             ax.text(x, y, f"{label} {direction}", color=color, fontsize=7,
                     ha="center", va="center")
         nb = len(model.beams)
+        lim = (R0 + a) * 1.32
+        band_shown = False
         for i, (beam, ch) in enumerate(zip(model.beams, chords)):
             c = colors[i % len(colors)]
             phi = np.deg2rad(38.0 * (i - (nb - 1) / 2.0))
-            Rt = ch["Rt"] if ch else min(float(beam.tangent_R_m or R0), R0 + a)
+            Rt = ch["Rt"] if ch else (R0 if beam.tangent_R_m is None else max(beam.tangent_R_m, 1e-3))
             p = np.array([Rt * np.cos(phi), Rt * np.sin(phi)])
             direction = plasma.ip_sign if beam.co_current else -plasma.ip_sign
             d = direction * np.array([-np.sin(phi), np.cos(phi)])
@@ -1984,7 +2005,15 @@ class HIJassApp(ctk.CTk):
             # Flipping d mirrors the path, including a centre-post endpoint.
             t_entry, t_end = (ch["entry"], ch["end"]) if ch else (-0.6 * a, 0.6 * a)
             p1, p2 = p + d * t_entry, p + d * t_end
-            ax.plot([p1[0], p2[0]], [p1[1], p2[1]], color=c, lw=1.5, alpha=0.9)
+            if beam.beam_width_m > 0.0:
+                offset = 0.5 * beam.beam_width_m * np.array([np.cos(phi), np.sin(phi)])
+                corners = np.array([p1 - offset, p2 - offset, p2 + offset, p1 + offset])
+                ax.fill(*corners.T, color=c, alpha=0.16, lw=0.6)
+                lim = max(lim, 1.12 * float(np.max(np.abs(corners))))
+                band_shown = True
+            lim = max(lim, 1.12 * float(np.max(np.abs([p1, p2]))))
+            ax.plot([p1[0], p2[0]], [p1[1], p2[1]], color=c, lw=1.5, alpha=0.9,
+                    ls="-" if ch else "--")
             ax.annotate("", xy=(p1 + (p2 - p1) * 0.55), xytext=p1,
                         arrowprops=dict(arrowstyle="-|>", color=c, lw=1.7))
             ax.plot([p[0]], [p[1]], "o", color=c, ms=4)
@@ -1992,17 +2021,81 @@ class HIJassApp(ctk.CTk):
                 ax.plot([p2[0]], [p2[1]], "x", color=c, ms=7, mew=2)
             ax.text(p2[0] * 1.06, p2[1] * 1.06,
                     f"NBI-{i + 1} ({'co' if beam.co_current else 'ctr'})"
-                    + ("  blocked" if (ch and ch.get('blocked')) else ""),
+                    + (" blocked" if ch and ch["blocked"] else " misses" if ch is None else ""),
                     color=c, fontsize=7, ha="center", va="center")
-        lim = (R0 + a) * 1.32
         ax.set_xlim(-lim, lim)
         ax.set_ylim(-lim, lim)
         ax.set_aspect("equal", adjustable="box")
-        ax.set_title(f"{result.device} - beam targeting geometry (top view)",
-                     fontsize=10, fontweight="bold")
-        ax.set_xlabel("X [m]")
+        ax.set_title(f"{result.device} · Beam targeting (top view)", fontsize=10, fontweight="bold")
+        ax.set_xlabel("X [m]" + ("\nShading: schematic aperture band" if band_shown else ""))
         ax.set_ylabel("Y [m]")
         ax.grid(alpha=0.2)
+
+    @staticmethod
+    def _draw_beam_poloidal(ax, result, chords, colors):
+        p = result.model.plasma
+        R0, a = p.major_radius, p.minor_radius
+        theta = np.linspace(0.0, 2.0 * np.pi, 240)
+        # The shared chord tracer uses the elliptical cross-section.
+        ax.plot(R0 + a * np.cos(theta), p.elongation * a * np.sin(theta), color="0.6", lw=1.0)
+        post = p.centrepost_radius if p.centrepost_radius > 0.0 else R0 - a
+        ax.axvline(post, color="0.65", ls=":", lw=0.8)
+        for i, (beam, chord) in enumerate(zip(result.model.beams, chords), 1):
+            color = colors[i - 1]
+            Rt = R0 if beam.tangent_R_m is None else beam.tangent_R_m
+            Zt, tilt = beam.tangent_Z_m, beam.vertical_angle_deg
+            width, height = beam.beam_width_m, beam.beam_height_m
+            cos_tilt = np.cos(np.radians(tilt))
+            direction = "co" if beam.co_current else "counter"
+            ax.plot(Rt, Zt, marker="+", ms=9, color=color, linestyle="none",
+                    label=f"NBI-{i} ({direction}), tilt {tilt:+g}°  ·  Rₜ={Rt:g}, Zₜ={Zt:g} m")
+            if width > 0.0 or height > 0.0:
+                ax.fill(Rt + 0.5 * width * np.cos(theta), Zt + 0.5 * height / cos_tilt * np.sin(theta),
+                        color=color, alpha=0.16, lw=0.8)
+                du, dv, _ = physics.beam_ray_bundle(width, height, a)
+                ray_R, ray_Z = Rt + du, Zt + dv / cos_tilt
+                _, _, _, hit = physics.tangential_chords(
+                    R0, a, p.elongation, ray_R, ray_Z, R_centrepost_m=post,
+                    n_samples=11, vertical_angle_deg=tilt)
+                ax.scatter(ray_R[hit], ray_Z[hit], s=7, color=color, alpha=0.65, linewidths=0)
+                ax.scatter(ray_R[~hit], ray_Z[~hit], s=12, facecolors="none", edgecolors=color, linewidths=0.6)
+            if chord is not None:
+                rad, z = chord["R"], chord["Z"]
+                ax.plot(rad, z, color=color, lw=1.4)
+                if tilt != 0.0:
+                    i0, i1 = len(rad) // 5, 2 * len(rad) // 5
+                    ax.annotate("", xy=(rad[i1], z[i1]), xytext=(rad[i0], z[i0]),
+                                arrowprops=dict(arrowstyle="-|>", color=color, lw=1.1))
+        ax.set_aspect("equal", adjustable="box")
+        ax.set(title="Poloidal view and tangency plane", xlabel="R [m]\n"
+               "Shading: aperture envelope · Filled / hollow dots: traced ray hits / misses", ylabel="Z [m]")
+        ax.title.set_fontsize(10)
+        ax.xaxis.label.set_fontsize(8)
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), frameon=False, fontsize=8)
+        ax.grid(alpha=0.2)
+
+    def _render_deposition(self, result: Result):
+        op = result.op
+        model = result.model
+        plasma = model.plasma
+        fig = self.dep_fig
+        fig.clear()
+        Te = op.Te_keV if self._available(op.Te_keV) else 10.0
+        colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
+        chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
+        components = model.beam_components()
+        line_losses = self._beamline_loss_fractions(self._beamline_power_stages(result))
+
+        if self.dep_view_var.get() == "Beam geometry":
+            fig.set_layout_engine("constrained")
+            top_ax, poloidal_ax = fig.subplots(1, 2)
+            self._draw_beam_top(top_ax, result, chords, colors)
+            self._draw_beam_poloidal(poloidal_ax, result, chords, colors)
+            fig.suptitle("Beam axes and aperture geometry", fontsize=11)
+            self.dep_canvas.draw_idle()
+            return
+        fig.set_layout_engine("none")
+        self._draw_beam_top(fig.add_subplot(221), result, chords, colors)
 
         # (2) attenuation + birth rate along the beam ---------------------
         ax = fig.add_subplot(222)
@@ -2011,8 +2104,7 @@ class HIJassApp(ctk.CTk):
         for i, ch in enumerate(chords):
             f_shine, _, _ = line_losses[i]
             if f_shine is not None:
-                shine_lines.append(f"NBI-{i + 1}: all-component shine-through {f_shine:.1%} "
-                                   f"(capture {1.0 - f_shine:.1%})")
+                shine_lines.append(f"NBI-{i + 1} solver: shine {f_shine:.1%} · capture {1.0 - f_shine:.1%}")
             beam = model.beams[i]
             if ch is None or beam.power_MW <= 0.0 or beam.energy_fractions[0] == 0.0:
                 continue
@@ -2027,14 +2119,14 @@ class HIJassApp(ctk.CTk):
         ax.set_ylim(0.0, 1.03)
         ax2.set_ylabel("fast-ion birth rate (norm.)")
         ax2.set_ylim(0.0, 1.05)
-        ax.set_title("Neutral chord preview: full-energy component", fontsize=10)
+        ax.set_title("Neutral preview: beam axis, full energy", fontsize=10)
         ax.grid(alpha=0.2)
         h1, l1 = ax.get_legend_handles_labels()
         h2, l2 = ax2.get_legend_handles_labels()
         if h1 or h2:
             ax.legend(h1 + h2, l1 + l2, fontsize=7, loc="upper right")
         if shine_lines:
-            ax.text(0.97, 0.5, "\n".join(shine_lines), transform=ax.transAxes,
+            ax.text(0.97, 0.5, "\n".join(["All-component beamline totals", *shine_lines]), transform=ax.transAxes,
                     fontsize=7.5, va="center", ha="right",
                     bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.9))
 
@@ -2676,6 +2768,13 @@ class HIJassApp(ctk.CTk):
                      "(positive is counter-clockwise viewed from above).")
         lines.append("Beam co/counter labels are relative to Ip. Safety factors use field and current magnitudes.")
         lines.append("The shared solver evaluates birth pitch using the signed fields and beam direction.")
+        lines.append("Finite aperture: a Gaussian ray bundle truncated at the full elliptic duct outline (2 sigma).")
+        lines.append("Traced shine-through is ray-weighted. Manual shine-through prescribes total capture.")
+        lines.append("Aggregate prompt orbit loss uses the beam axis. Consistent ST birth profiles use ray-wise survival.")
+        lines.append("The neutral preview traces the full-energy axis chord. Beamline totals use all solver components.")
+        for i, beam in enumerate(model.beams, 1):
+            lines.append(f"  NBI-{i}: W={beam.beam_width_m:g} m, H={beam.beam_height_m:g} m, "
+                         f"tilt={beam.vertical_angle_deg:+g} deg, R_t={self._fmt(beam.tangent_R_m)} m, Z_t={beam.tangent_Z_m:g} m")
         n_line, n_gw, f_gw = self._greenwald(plasma)
         lines.append(f"Greenwald (at ne_c={plasma.central_density:.3g} on-axis):"
                      f"  <n_e>_line = n_e0*L = {n_line:.3e}  (L = line-avg of (1-rho^2)^2p_n),"
@@ -2956,7 +3055,8 @@ class HIJassApp(ctk.CTk):
             lines.append(f"NBI-{index}: {beam.species.upper()}    P={beam.power_MW:.3g} MW    "
                          f"E={beam.beam_energy_keV:.3g} keV    model={beam.shine_through_model}    "
                          f"{'co' if beam.co_current else 'counter'}-current   "
-                         f"E, E/2, E/3 shares: {'/'.join(f'{100 * f:g}' for f in beam.energy_fractions)}%")
+                         f"E, E/2, E/3 shares: {'/'.join(f'{100 * f:g}' for f in beam.energy_fractions)}%    "
+                         f"W/H={beam.beam_width_m:g}/{beam.beam_height_m:g} m, tilt={beam.vertical_angle_deg:+g} deg")
         return "\n".join(lines)
 
     # ---------------------------------------------------------------- presets
@@ -3024,6 +3124,8 @@ class HIJassApp(ctk.CTk):
             tangent_R_m, tangent_Z_m = tangency_m.get(beam_index, (major_radius, 0.0))
             self._set_entry(f"beam{beam_index}.tangent_R_m", tangent_R_m)
             self._set_entry(f"beam{beam_index}.tangent_Z_m", tangent_Z_m)
+            for field, value in self.MODEL_PRESETS["defaults"]["beam"].items():
+                self._set_entry(f"beam{beam_index}.{field}", value)
         self._set_entry("aux.p_ecrh_MW", heating.get("ecrh_MW", 0.0))
         self._set_entry("aux.p_icrh_MW", heating.get("icrh_MW", 0.0))
         # All corresponding HOT-JASS presets use these heating fractions.
@@ -3180,6 +3282,8 @@ class HIJassApp(ctk.CTk):
                           "tangent_Z_m", "manual_shine_through_fraction"):
                 if field in beam and beam[field] is not None:
                     set_entry(f"{prefix}.{field}", beam[field])
+            for field, default in self.MODEL_PRESETS["defaults"]["beam"].items():
+                set_entry(f"{prefix}.{field}", beam.get(field, default))
             set_by_label(getattr(self, f"shine_var_{i}"), SHINE_LABEL_TO_MODEL,
                          beam.get("shine_through_model", "manual"))
             getattr(self, f"beam_dir_var_{i}").set("co" if beam.get("co_current", True) else "counter")
