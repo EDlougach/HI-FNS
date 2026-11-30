@@ -1,0 +1,622 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HI-FNS machine configuration v1",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "HI-FNS machine configuration"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "machine_name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "not": {
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "original_preset": {
+      "enum": [
+        null,
+        "DANTE",
+        "ITER",
+        "JET",
+        "ST40",
+        "T-15MD",
+        "TCV"
+      ]
+    },
+    "units": {
+      "const": {
+        "length": "m",
+        "density": "m^-3",
+        "field": "T",
+        "plasma_current": "MA",
+        "power": "MW",
+        "beam_energy": "keV",
+        "beam_energy_shares": "percent",
+        "angle": "deg",
+        "time": "s",
+        "rotation_velocity": "m/s",
+        "other_numeric_inputs": "dimensionless"
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "properties": {
+        "plasma": {
+          "type": "object",
+          "properties": {
+            "major_radius": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "minor_radius": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "elongation": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "triangularity": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "effective_charge": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "toroidal_field": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "plasma_current_MA": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "density_peaking": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "temp_peaking": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "temp_peaking_i": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "centrepost_radius": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "central_density": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "n_e_min": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "n_e_max": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "hydrogen_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "deuterium_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tritium_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tauE_e": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tauE_i": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tauE_enhancement": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "q0": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "delayed_loss_factor": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "major_radius",
+            "minor_radius",
+            "elongation",
+            "triangularity",
+            "effective_charge",
+            "toroidal_field",
+            "plasma_current_MA",
+            "density_peaking",
+            "temp_peaking",
+            "temp_peaking_i",
+            "centrepost_radius",
+            "central_density",
+            "n_e_min",
+            "n_e_max",
+            "hydrogen_fraction",
+            "deuterium_fraction",
+            "tritium_fraction",
+            "tauE_e",
+            "tauE_i",
+            "tauE_enhancement",
+            "q0",
+            "delayed_loss_factor"
+          ],
+          "additionalProperties": false
+        },
+        "models": {
+          "type": "object",
+          "properties": {
+            "f_alpha": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "cx_loss_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "cx_n0_over_ne": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "cx_n0_lcfs_over_ne": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "manual_v_phi_m_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tau_phi_over_tauEi": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "f_alpha",
+            "cx_loss_fraction",
+            "cx_n0_over_ne",
+            "cx_n0_lcfs_over_ne",
+            "manual_v_phi_m_s",
+            "tau_phi_over_tauEi"
+          ],
+          "additionalProperties": false
+        },
+        "beam0": {
+          "type": "object",
+          "properties": {
+            "species": {
+              "enum": [
+                null,
+                "H",
+                "D",
+                "T"
+              ]
+            },
+            "power_MW": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_energy_keV": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_full": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_half": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_third": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tangent_R_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tangent_Z_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_width_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_height_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "vertical_angle_deg": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "manual_shine_through_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "species",
+            "power_MW",
+            "beam_energy_keV",
+            "frac_full",
+            "frac_half",
+            "frac_third",
+            "tangent_R_m",
+            "tangent_Z_m",
+            "beam_width_m",
+            "beam_height_m",
+            "vertical_angle_deg",
+            "manual_shine_through_fraction"
+          ],
+          "additionalProperties": false
+        },
+        "beam1": {
+          "type": "object",
+          "properties": {
+            "species": {
+              "enum": [
+                null,
+                "H",
+                "D",
+                "T"
+              ]
+            },
+            "power_MW": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_energy_keV": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_full": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_half": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "frac_third": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tangent_R_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tangent_Z_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_width_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "beam_height_m": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "vertical_angle_deg": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "manual_shine_through_fraction": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "species",
+            "power_MW",
+            "beam_energy_keV",
+            "frac_full",
+            "frac_half",
+            "frac_third",
+            "tangent_R_m",
+            "tangent_Z_m",
+            "beam_width_m",
+            "beam_height_m",
+            "vertical_angle_deg",
+            "manual_shine_through_fraction"
+          ],
+          "additionalProperties": false
+        },
+        "aux": {
+          "type": "object",
+          "properties": {
+            "p_ecrh_MW": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "ecrh_f_e": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "p_icrh_MW": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "icrh_f_e": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "icrh_f_i": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "p_ecrh_MW",
+            "ecrh_f_e",
+            "p_icrh_MW",
+            "icrh_f_e",
+            "icrh_f_i"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "plasma",
+        "models",
+        "beam0",
+        "beam1",
+        "aux"
+      ],
+      "additionalProperties": false
+    },
+    "controls": {
+      "type": "object",
+      "properties": {
+        "confinement": {
+          "enum": [
+            [
+              "fixed",
+              "fixed"
+            ],
+            [
+              "kaye_nstx_lmode",
+              "kaye_nstx_lmode"
+            ],
+            [
+              "kaye_nstx_hmode",
+              "kaye_nstx_hmode"
+            ],
+            [
+              "iter98y2",
+              "iter98y2"
+            ]
+          ]
+        },
+        "orbit_model": {
+          "enum": [
+            "large_aspect",
+            "st_meanshift",
+            "st_pitch",
+            "st_pphi"
+          ]
+        },
+        "cx_model": {
+          "enum": [
+            "manual_fraction",
+            "manual_n0",
+            "penetration"
+          ]
+        },
+        "rotation_model": {
+          "enum": [
+            "off",
+            "manual",
+            "momentum_balance"
+          ]
+        },
+        "profile_averaging": {
+          "type": "boolean"
+        },
+        "enable_equipartition": {
+          "type": "boolean"
+        },
+        "alpha_heating": {
+          "type": "boolean"
+        },
+        "enable_orbit_loss": {
+          "type": "boolean"
+        },
+        "enable_beam_beam": {
+          "type": "boolean"
+        },
+        "cm_energy_correction": {
+          "type": "boolean"
+        },
+        "beam0_shine_through": {
+          "enum": [
+            "riviere",
+            "janev_suzuki",
+            "suzuki",
+            "manual"
+          ]
+        },
+        "beam0_co_current": {
+          "enum": [
+            true,
+            false
+          ]
+        },
+        "beam1_shine_through": {
+          "enum": [
+            "riviere",
+            "janev_suzuki",
+            "suzuki",
+            "manual"
+          ]
+        },
+        "beam1_co_current": {
+          "enum": [
+            true,
+            false
+          ]
+        }
+      },
+      "required": [
+        "confinement",
+        "orbit_model",
+        "cx_model",
+        "rotation_model",
+        "profile_averaging",
+        "enable_equipartition",
+        "alpha_heating",
+        "enable_orbit_loss",
+        "enable_beam_beam",
+        "cm_energy_correction",
+        "beam0_shine_through",
+        "beam0_co_current",
+        "beam1_shine_through",
+        "beam1_co_current"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "type",
+    "schema_version",
+    "machine_name",
+    "units",
+    "inputs",
+    "controls"
+  ],
+  "additionalProperties": false
+}
