@@ -1,0 +1,329 @@
+"""Read-only Tk views of the standard scientific result."""
+
+from collections.abc import Mapping
+from itertools import product
+from tkinter import ttk
+
+import customtkinter as ctk
+
+from scientific_results import Quantity
+
+
+VIEWS = ("Scalars", "Profiles", "Beams", "Provenance")
+ENTITY_AXES = ("beamline", "component", "species")
+CATEGORIES = {
+    "geometry": "Geometry", "plasma": "Plasma", "fast_ion": "Fast ions",
+    "power": "Heating and losses", "energy": "Energy", "pressure": "Pressure",
+    "fusion": "Fusion", "neutron": "Neutrons", "current": "Current",
+    "rotation": "Rotation", "confinement": "Confinement", "balance": "Residuals",
+    "beam": "Beam totals", "scan": "Scan limits",
+}
+
+
+def _text(value):
+    if value is None:
+        return "N/A"
+    return repr(value) if isinstance(value, float) else str(value)
+
+
+def _label(id_):
+    return id_.split(".", 1)[-1].replace(".", " / ").replace("_", " ")
+
+
+def _at(values, dimensions, indices):
+    for axis in dimensions:
+        if values is None:
+            break
+        values = values[indices[axis]]
+    return values
+
+
+def _properties(value, prefix):
+    if isinstance(value, Mapping) and value:
+        for key, child in value.items():
+            yield from _properties(child, f"{prefix}.{key}")
+    elif isinstance(value, tuple) and any(isinstance(item, Mapping) for item in value):
+        for index, child in enumerate(value):
+            yield from _properties(child, f"{prefix}.{index + 1}")
+    else:
+        yield prefix, _text(value)
+
+
+class ScientificResultsView(ctk.CTkFrame):
+    def __init__(self, parent):
+        super().__init__(parent, fg_color="transparent")
+        self.result = None
+        self.rows = []
+        self.details = []
+        self.columns = ()
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(3, weight=1)
+
+        toolbar = ctk.CTkFrame(self, fg_color="transparent")
+        toolbar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.view = ctk.CTkSegmentedButton(toolbar, values=list(VIEWS), command=self._switch)
+        self.view.pack(side="left")
+        self.view.set("Scalars")
+        self.copy_button = ctk.CTkButton(toolbar, text="Copy table", width=98, command=self.copy_table)
+        self.copy_button.pack(side="right")
+        self.feedback = ctk.CTkLabel(toolbar, text="")
+        self.feedback.pack(side="right", padx=8)
+
+        self.header = ctk.CTkLabel(self, text="Run a calculation to view scientific results.",
+                                   anchor="w", wraplength=680, justify="left")
+        self.header.grid(row=1, column=0, sticky="ew")
+        self.filters = ctk.CTkFrame(self, fg_color="transparent")
+        self.filters.grid(row=2, column=0, sticky="ew", pady=4)
+        self.primary = ttk.Combobox(self.filters, state="readonly", width=19)
+        self.secondary = ttk.Combobox(self.filters, state="readonly", width=36)
+        self.entity = ttk.Combobox(self.filters, state="readonly", width=23)
+        self.radius = ttk.Combobox(self.filters, state="readonly", width=15)
+        for menu in (self.primary, self.secondary):
+            menu.bind("<<ComboboxSelected>>", self._filter)
+        self.entity.bind("<<ComboboxSelected>>", lambda _: self._show_table())
+        self.radius.bind("<<ComboboxSelected>>", lambda _: self._show_table())
+
+        pane = ctk.CTkFrame(self, fg_color="transparent")
+        pane.grid(row=3, column=0, sticky="nsew")
+        pane.grid_columnconfigure(0, weight=1)
+        pane.grid_rowconfigure(0, weight=1)
+        self.table = ttk.Treeview(pane, show="headings", selectmode="browse")
+        self.table.grid(row=0, column=0, sticky="nsew")
+        ybar = ttk.Scrollbar(pane, command=self.table.yview)
+        xbar = ttk.Scrollbar(pane, orient="horizontal", command=self.table.xview)
+        ybar.grid(row=0, column=1, sticky="ns")
+        xbar.grid(row=1, column=0, sticky="ew")
+        self.table.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
+        self.table.bind("<<TreeviewSelect>>", self._select_row)
+        self.detail = ctk.CTkTextbox(self, height=96, wrap="word")
+        self.detail.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        self._show_table()
+
+    def set_result(self, result):
+        self.result = result
+        state = "Feasible" if result.feasible else "Infeasible"
+        if result.applicability == "outside_range":
+            state += " · Outside thermal fit range"
+        self.header.configure(text=f"{result.device or 'Solved case'}   ·   {state}   ·   "
+                                   f"{result.backend} {result.backend_version}   ·   {result.fidelity}")
+        self._switch(self.view.get())
+
+    @staticmethod
+    def _menu(menu, options, *, expand=False):
+        selected = menu.get()
+        menu.configure(values=options)
+        menu.set(selected if selected in options else options[0])
+        menu.pack(side="left", padx=(0, 5), fill="x" if expand else "none", expand=expand)
+
+    def _switch(self, view):
+        for menu in (self.primary, self.secondary, self.entity, self.radius):
+            menu.pack_forget()
+        if self.result is None:
+            return
+        if view == "Scalars":
+            self._menu(self.primary, ("All categories", *CATEGORIES.values()))
+        elif view == "Beams":
+            self._menu(self.primary, ("Beamlines", "Energy components", "Species"))
+        elif view == "Profiles":
+            quantities = list(self.result.quantities.values())
+            if self.result.scan:
+                quantities.extend(self.result.scan.quantities.values())
+            self.profile_groups = {}
+            for q in quantities:
+                if set(q.dimensions) - set(ENTITY_AXES):
+                    group = q.grid_ids[-1] if q.values is not None else "Unavailable profiles"
+                    self.profile_groups.setdefault(group, {})[_label(q.id) + "  [" + q.id.split(".")[0] + "]"] = q
+            for grid in self.result.grids.values():
+                for measure in grid.measures:
+                    for label, values in (("Jacobian", measure.jacobian), ("weights", measure.weights)):
+                        if values is None:
+                            continue
+                        q = Quantity(f"grid.{measure.id}_{label.lower()}", measure.unit, values,
+                                     grid.coordinates[0].source, "derived", measure.dimensions, (grid.id,),
+                                     normalization=f"{measure.definition} · {measure.method}")
+                        name = f"{_label(measure.id)} {label}"
+                        self.profile_groups.setdefault(grid.id, {})[name] = q
+            self._menu(self.primary, tuple(self.profile_groups))
+        self._filter()
+
+    def _entities(self, axis):
+        r = self.result
+        if axis == "component":
+            return tuple(f"NBI-{p.beamline_id.rsplit('.', 1)[-1]} · {p.species} · "
+                         f"{'E' if p.energy_harmonic == 1 else 'E/' + str(p.energy_harmonic)}"
+                         for p in r.beam_components)
+        if axis == "beamline":
+            return tuple(f"NBI-{i + 1} · {line.species}" for i, line in enumerate(r.beamlines))
+        return r.grids["species"].coordinates[0].values
+
+    def _filter(self, _event=None):
+        for menu in (self.secondary, self.entity, self.radius):
+            menu.pack_forget()
+        view = self.view.get()
+        if view == "Profiles":
+            options = self.profile_groups[self.primary.get()]
+            self._menu(self.secondary, tuple(options), expand=True)
+            q = options[self.secondary.get()]
+            if q.values is not None:
+                for axis in ENTITY_AXES:
+                    if axis in q.dimensions:
+                        self._menu(self.entity, self._entities(axis))
+                if "slowing_down_sample" in q.dimensions:
+                    rho = self.result.grids["deposition_rho"].coordinates[0].values
+                    self._menu(self.radius, tuple(f"ρ {value:.6g}" for value in rho))
+        elif view == "Beams":
+            axis = {"Beamlines": "beamline", "Energy components": "component", "Species": "species"}[
+                self.primary.get()]
+            self._menu(self.entity, self._entities(axis))
+        self._show_table()
+
+    @staticmethod
+    def _metadata(q):
+        fields = (
+            ("Quantity", q.id), ("Availability", q.availability), ("Reason", q.reason),
+            ("Units", q.unit), ("Source", q.source), ("Provenance", q.provenance), ("Reference frame", q.reference_frame),
+            ("Normalization", q.normalization), ("Applicability", q.applicability),
+            ("Applicability reason", q.applicability_reason), ("Model active", q.model_active),
+            ("Entities", ", ".join(q.entities)), ("Dimensions", ", ".join(q.dimensions)), ("Grids", ", ".join(q.grid_ids)),
+            ("Numerical method", q.numerical.method if q.numerical else None),
+            ("Numerical settings", q.numerical.settings if q.numerical else None),
+        )
+        return tuple((key, _text(value)) for key, value in fields if value is not None and value != "")
+
+    def _profile(self):
+        q = self.profile_groups[self.primary.get()][self.secondary.get()]
+        metadata = self._metadata(q)
+        if q.values is None:
+            return ("Quantity", "Value", "Unit", "Reason"), [(_label(q.id), "N/A", q.unit, q.reason)], [metadata]
+        r = self.result
+        grids = {**r.grids, **({r.scan.grid.id: r.scan.grid} if r.scan else {})}
+        relevant = [grids[id_] for id_ in q.grid_ids]
+        sizes = {axis: size for grid in relevant for axis, size in zip(grid.dimensions, grid.shape)}
+        fixed = {axis: self.entity.current() for axis in ENTITY_AXES if axis in q.dimensions}
+        if "slowing_down_sample" in q.dimensions:
+            fixed["deposition_rho"] = self.radius.current()
+        coords = [c for grid in relevant for c in grid.coordinates
+                  if not set(c.dimensions) & set(ENTITY_AXES) or len(c.dimensions) > 1]
+        if "slowing_down_sample" in q.dimensions:
+            coords.insert(0, r.grids["deposition_rho"].coordinates[0])
+        varying = [axis for axis in q.dimensions if axis not in fixed]
+        scan_mask = r.scan.feasible if r.scan and "scan_density" in q.dimensions else None
+        columns = ("Sample", *(f"{c.id} [{c.unit}]" for c in coords), f"Value [{q.unit}]", "Status")
+        if scan_mask is not None:
+            columns += ("Feasible",)
+        rows = []
+        for sample, indices in enumerate(product(*(range(sizes[axis]) for axis in varying))):
+            index = {**fixed, **dict(zip(varying, indices))}
+            values = [_at(c.values, c.dimensions, index) for c in coords]
+            status = _at(q.sample_status, q.dimensions, index) if q.sample_status is not None else "available"
+            row = (str(sample + 1), *map(_text, values), _text(_at(q.values, q.dimensions, index)), status)
+            if scan_mask is not None:
+                row += (str(scan_mask[index["scan_density"]]),)
+            rows.append(row)
+        meta = (*metadata, *((axis, self._entities(axis)[index]) for axis, index in fixed.items()
+                             if axis in ENTITY_AXES))
+        if "deposition_rho" in fixed:
+            meta += (("Selected radius", self.radius.get()),)
+        for c in coords:
+            meta += ((f"{c.id} coordinate", c.definition),)
+        for grid in relevant:
+            meta += tuple((measure.id, f"{measure.definition} · {measure.method}") for measure in grid.measures)
+        return columns, rows, [meta] * len(rows)
+
+    def _show_table(self):
+        self.feedback.configure(text="")
+        r = self.result
+        view = self.view.get()
+        columns, rows, details = ("Quantity", "Value", "Unit", "Status"), [], []
+        if r is not None and view == "Profiles":
+            columns, rows, details = self._profile()
+        elif r is not None and view == "Provenance":
+            columns = ("Property", "Value")
+            status = {"backend": r.backend, "backend_version": r.backend_version, "schema": r.schema_version,
+                      "fidelity": r.fidelity, "run_kind": r.run_kind, "coupling": r.coupling,
+                      "applicability": r.applicability, "applicability_reason": r.applicability_reason,
+                      "infeasible_reason": r.infeasible_reason, "method": r.numerical.method,
+                      "convergence": r.numerical.convergence, "numerical_settings": r.numerical.settings,
+                      "tolerances": r.numerical.tolerances,
+                      "residuals": {key: f"{_text(r.quantities[key].values)} {r.quantities[key].unit}"
+                                    for key in r.numerical.residual_quantity_ids}}
+            for name, value in (("Result", status), ("Models", r.models), ("Inputs", r.effective_inputs),
+                                ("Provenance", r.provenance)):
+                rows.extend(_properties(value, name))
+            for grid in (*r.grids.values(), *((r.scan.grid,) if r.scan else ())):
+                rows.append((f"Grid.{grid.id}", f"{grid.shape} · {grid.location} · {', '.join(grid.dimensions)}"))
+                for c in grid.coordinates:
+                    rows.append((f"Grid.{grid.id}.{c.id}", f"{c.definition} [{c.unit}] · {c.source}"))
+                for m in grid.measures:
+                    rows.append((f"Grid.{grid.id}.{m.id}", f"{m.definition} [{m.unit}] · {m.method}"))
+            details = [(("Property", name), ("Value", value)) for name, value in rows]
+        elif r is not None:
+            axis = {"Beamlines": "beamline", "Energy components": "component", "Species": "species"}.get(
+                self.primary.get()) if view == "Beams" else None
+            if view == "Scalars":
+                columns = ("Category", *columns)
+            selected = self.entity.current()
+            quantities = list(r.quantities.values())
+            if r.scan and axis is None:
+                quantities.extend(r.scan.quantities.values())
+            if axis is None:
+                quantities.sort(key=lambda q: q.id.split(".")[0])
+            for q in quantities:
+                if q.dimensions != ((axis,) if axis else ()):
+                    continue
+                category = CATEGORIES.get(q.id.split(".")[0], "Other")
+                if view == "Scalars" and self.primary.get() not in ("All categories", category):
+                    continue
+                value = q.values if axis is None or q.values is None else q.values[selected]
+                status = q.availability if axis is None or q.sample_status is None else q.sample_status[selected]
+                row = (_label(q.id), _text(value), q.unit, status.replace("_", " "))
+                rows.append((category, *row) if view == "Scalars" else row)
+                details.append(self._metadata(q))
+        self.columns, self.rows, self.details = columns, rows, details
+        self.table.delete(*self.table.get_children())
+        keys = tuple(f"c{i}" for i in range(len(columns)))
+        self.table.configure(columns=keys)
+        for key, name in zip(keys, columns):
+            self.table.heading(key, text=name)
+            width = {"Category": 125, "Quantity": 260, "Property": 337, "Value": 215,
+                     "Unit": 90, "Status": 129, "Sample": 65, "Reason": 380, "Feasible": 91}.get(name, 205)
+            stretch = name in ("Quantity", "Value", "Reason") or name.startswith("Value [")
+            self.table.column(key, width=width, minwidth=55, stretch=stretch)
+        for index, row in enumerate(rows):
+            self.table.insert("", "end", iid=str(index), values=row)
+        self.table.xview_moveto(0)
+        self.table.yview_moveto(0)
+        self.copy_button.configure(state="normal" if rows else "disabled")
+        if rows:
+            self.table.selection_set("0")
+        self._select_row()
+
+    def _select_row(self, _event=None):
+        selected = self.table.selection()
+        meta = self.details[int(selected[0])] if selected else ()
+        self.detail.configure(state="normal")
+        self.detail.delete("1.0", "end")
+        self.detail.insert("end", "\n".join(f"{key}  {value}" for key, value in meta))
+        self.detail.configure(state="disabled")
+
+    def copy_table(self):
+        if not self.rows:
+            return
+        r = self.result
+        title = [("Solved case", r.device or "Solved case"), ("View", self.view.get())]
+        if self.view.get() in ("Scalars", "Beams"):
+            title.append(("Selection", self.entity.get() if self.view.get() == "Beams" else self.primary.get()))
+        if self.view.get() == "Profiles":
+            title.extend(self.details[0])
+        columns, rows = self.columns, self.rows
+        if self.view.get() in ("Scalars", "Beams"):
+            extra = ("Source", "Provenance", "Reason", "Reference frame", "Normalization", "Applicability",
+                     "Applicability reason", "Model active")
+            columns += extra
+            rows = [(*row, *(dict(meta).get(key, "") for key in extra)) for row, meta in zip(rows, self.details)]
+        lines = [*title, (), columns, *rows]
+        text = "\n".join("\t".join(_text(cell).replace("\t", " ").replace("\n", " ") for cell in row)
+                         for row in lines)
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.feedback.configure(text="Copied")

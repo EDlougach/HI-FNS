@@ -659,17 +659,134 @@ def applicability(test):
     test.dialog(app._export_json, "asksaveasfilename", destination)
     record = read_json(destination)["operating_point"]
     assert record["pf_total_w"] is None and record["neutron_rate_s"] is None
+    test.tab("Results")
+    q = app.scientific_view.result.quantities["fusion.total_power"]
+    assert q.availability == "non_finite" and q.applicability == "outside_range"
+    assert "Outside thermal fit range" in app.scientific_view.header.cget("text")
     print(f"Feasible power balance at Ti0={op.Ti0_keV:.4f} keV, outside the D–D fit range. "
           "GUI N/A, scan gaps and strict JSON null passed", flush=True)
+
+
+def scientific_results(test):
+    app = test.app
+    test.tab("Results")
+    view = app.scientific_view
+    assert view.copy_button.cget("state") == "disabled"
+    assert app._scientific_cache is None and not test.current_calls
+    test.tab("Dashboard")
+    with patch.object(app, "_run"):
+        app._apply_preset("TCV")
+    test.edit({"plasma.delayed_loss_factor": 1.0, "beam0.frac_full": 0.0, "beam0.frac_half": 60.0,
+               "beam0.frac_third": 40.0, "beam0.vertical_angle_deg": 6})
+    assert app._run()
+    first = test.solved()
+    assert first.op.feasible and app._scientific_cache is None and not test.current_calls
+
+    def choose(menu, text):
+        menu.set(text)
+        menu.event_generate("<<ComboboxSelected>>")
+        test.pump()
+
+    def switch(name):
+        view.view._buttons_dict[name].invoke()
+        test.pump()
+
+    def copy():
+        view.copy_button.invoke()
+        test.pump()
+        text = app.clipboard_get()
+        assert "Solved case\tTCV" in text
+        assert "\t".join(view.columns) in text
+        return text
+
+    with patch.object(gui.HotJassModel, "operating_point", side_effect=AssertionError("unexpected solve")), \
+         patch.object(gui.HotJassModel, "density_scan", side_effect=AssertionError("unexpected scan")), \
+         patch.object(gui, "from_hotjass", wraps=gui.from_hotjass) as adapt:
+        test.tab("Results")
+        snapshot = view.result
+        assert test.current_calls == [first.op] and adapt.call_count == 1
+        assert app._scientific_cache[0] is app._current_cache[0] is first
+        for width, height in DIMENSIONS:
+            app.geometry(f"{width}x{height}+0+0")
+            test.pump()
+            switch("Scalars")
+            choose(view.primary, "Residuals")
+            assert "stationary thermal power residual" in copy()
+            switch("Profiles")
+            choose(view.primary, "plasma_rho")
+            choose(view.secondary, "electron density profile  [plasma]")
+            assert len(view.rows) == len(first.op.rho_profile)
+            assert float(view.rows[47][1]) == first.op.rho_profile[47]
+            assert float(view.rows[47][2]) == first.op.ne_profile_m3[47]
+            choose(view.secondary, "plasma volume weights")
+            assert float(view.rows[47][2]) == snapshot.grids["plasma_rho"].measures[0].weights[47]
+            choose(view.primary, "delayed_speed")
+            choose(view.entity, "NBI-1 · D · E/3")
+            view.radius.current(24)
+            view.radius.event_generate("<<ComboboxSelected>>")
+            test.pump()
+            assert len(view.rows) == 64
+            assert float(view.rows[15][2]) == first.op.beam_survival_u[1][24][15]
+            assert float(view.rows[15][3]) == first.op.beam_survival_P[1][24][15]
+            assert "NBI-1 · D · E/3" in copy()
+            assert view.radius.winfo_x() + view.radius.winfo_width() <= view.filters.winfo_width()
+            assert view.table.winfo_height() > 200
+            test.capture(f"results-delayed-{width}")
+            choose(view.primary, "scan_density")
+            choose(view.secondary, "Te  [scan]")
+            assert len(view.rows) == len(first.scan["n_e"])
+            assert "Feasible" in view.columns
+            choose(view.primary, "Unavailable profiles")
+            choose(view.secondary, "fast parallel profile  [pressure]")
+            assert "pressure tensor" in copy()
+            switch("Beams")
+            choose(view.primary, "Energy components")
+            choose(view.entity, "NBI-1 · D · E/2")
+            assert "NBI-1 · D · E/2" in copy()
+            choose(view.primary, "Beamlines")
+            choose(view.entity, "NBI-2 · D")
+            assert "NBI-2 · D" in copy()
+            switch("Provenance")
+            text = copy()
+            assert "Result.schema" in text and "Grid.delayed_speed" in text and "Inputs.tokamak" in text
+            test.edit({"plasma.central_density": 9e19})
+            test.pump()
+            assert app.result_input_notice.winfo_ismapped()
+            assert view.result is snapshot
+            test.tab("Current")
+            test.tab("Results")
+            assert app._scientific_cache[0] is app._current_cache[0] is first
+        assert test.current_calls == [first.op] and adapt.call_count == 1
+
+    # A new solve invalidates both caches, even if a hidden Current tab was built.
+    test.tab("Dashboard")
+    with patch.object(app, "_run"):
+        app._apply_preset("PONTE")
+    test.edit({"plasma.central_density": 1e19})
+    assert app._run()
+    second = test.solved(first)
+    assert not second.op.feasible and app._scientific_cache is app._current_cache is None
+    test.tab("Results")
+    switch("Scalars")
+    choose(view.primary, "Heating and losses")
+    assert app._scientific_cache[0] is app._current_cache[0] is second
+    assert view.result.quantities["power.nbi_captured"].values == second.op.P_capt_w
+    assert view.result.quantities["current.nbi"].availability == "infeasible"
+    assert "Infeasible" in view.header.cget("text")
+    test.tab("Current")
+    assert len(test.current_calls) == 2
+    assert any("infeasible" in text.get_text().lower() for ax in app.current_fig.axes for text in ax.texts)
+    print("Results: four views, native grids, clipboard, stale and infeasible results, and shared caches passed "
+          "at 1360 × 880 and 1920 × 1080", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--screenshots", type=Path, help="Optional directory for Tk screenshots")
-    parser.add_argument("--case", choices=("all", "presets", "workflow", "stopping", "applicability"), default="all")
+    parser.add_argument("--case", choices=("all", "presets", "workflow", "stopping", "applicability", "scientific"), default="all")
     parser.add_argument("--phase", choices=("presets", "legacy_preset", "legacy_preset_restart", "workflow",
                                           "draft_restart", "records_and_recovery", "restart", "stopping",
-                                          "stopping_restart", "applicability"),
+                                          "stopping_restart", "applicability", "scientific_results"),
                         help=argparse.SUPPRESS)
     parser.add_argument("--work", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -678,7 +795,8 @@ def main():
             parser.error("--phase requires --work")
         test = Acceptance(args.work, args.screenshots,
                           short_scan=args.phase in ("presets", "legacy_preset", "legacy_preset_restart",
-                                                        "records_and_recovery", "stopping", "stopping_restart"))
+                                                        "records_and_recovery", "stopping", "stopping_restart",
+                                                        "scientific_results"))
         globals()[args.phase](test)
         test.close()
         raise AssertionError("The window close callback did not exit")
@@ -690,6 +808,7 @@ def main():
         "workflow": ("workflow", "draft_restart", "records_and_recovery", "restart"),
         "stopping": ("stopping", "stopping_restart"),
         "applicability": ("applicability",),
+        "scientific": ("scientific_results",),
     }
     wanted = sequences if args.case == "all" else (args.case,)
     with tempfile.TemporaryDirectory(prefix="hi-fns-acceptance-") as folder:

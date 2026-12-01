@@ -34,6 +34,8 @@ from PIL import Image
 
 from hotjass import physics
 from hotjass_core import HotJassModel
+from hotjass_results import from_hotjass
+from scientific_results_view import ScientificResultsView
 from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
                              export_hot_jass_config, is_hot_jass_config)
 
@@ -507,6 +509,7 @@ class HIJassApp(ctk.CTk):
         self.mode = "Operating point"
         self.last_result: Result | None = None
         self._current_cache = None
+        self._scientific_cache = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
         self._running = False
         self._last_infeasible_key: str | None = None
@@ -915,7 +918,7 @@ class HIJassApp(ctk.CTk):
             tv.grid(row=0, column=0, sticky="nsew")
 
         for name in ("Dashboard", "Deposition", "Power flow", "Profiles", "Current",
-                     "Fusion", "Assumptions", "References"):
+                     "Fusion", "Results", "Assumptions", "References"):
             self.tv_op.add(name)
         for name in ("Scan", "Summary"):
             self.tv_scan.add(name)
@@ -935,6 +938,7 @@ class HIJassApp(ctk.CTk):
             "Power flow": self._build_powerflow_tab,
             "Profiles": self._build_profiles_tab,
             "Current": self._build_current_tab,
+            "Results": self._build_scientific_tab,
             "Fusion": self._build_fusion_tab,
             "Scan": self._build_scan_tab,
             "Summary": self._build_summary_tab,
@@ -944,6 +948,7 @@ class HIJassApp(ctk.CTk):
             "Power flow": lambda r: self._render_powerflow(r),
             "Profiles": lambda r: self._render_profiles(r),
             "Current": self._render_current,
+            "Results": self._render_scientific,
             "Fusion": lambda r: self._render_fusion(r),
             "Scan": lambda r: self._render_scan_tab(r),
             "Summary": lambda r: self._render_summary(r),
@@ -1006,12 +1011,27 @@ class HIJassApp(ctk.CTk):
             self._ensure_tab_built(name)
         elif self.last_result is not None and (
             name in self._zoom_dirty_tabs or (name == "Current" and self._current_cache is None)
+            or (name == "Results" and self._scientific_cache is None)
         ):
             self._zoom_dirty_tabs.discard(name)
             self._tab_renderers[name](self.last_result)
 
     def _current_visible_tab(self) -> str:
         return self.tv_scan.get() if self.mode == "Scan" else self.tv_op.get()
+
+    def _build_scientific_tab(self):
+        self.scientific_view = ScientificResultsView(self.tv_op.tab("Results"))
+        self.scientific_view.pack(fill="both", expand=True)
+
+    def _render_scientific(self, result):
+        if self._scientific_cache is None or self._scientific_cache[0] is not result:
+            scientific = from_hotjass(result.model, result.op, current=self._current_drive(result),
+                                      scan=result.scan, device=result.device,
+                                      provenance={"application": "HI-FNS", "mode": result.mode,
+                                                  "original_preset": result.original_preset})
+            self._scientific_cache = (result, scientific)
+        if self.scientific_view.result is not self._scientific_cache[1]:
+            self.scientific_view.set_result(self._scientific_cache[1])
 
     def _build_deposition_tab(self):
         tab = self.tv_op.tab("Deposition")
@@ -1471,6 +1491,10 @@ class HIJassApp(ctk.CTk):
         self.model = result.model
         if result is not self.last_result:
             self._current_cache = None
+            self._scientific_cache = None
+            if "Current" in self._built_tabs:
+                # Results may prepare the diagnostic before Current is shown.
+                self._zoom_dirty_tabs.add("Current")
         self.last_result = result
         if self._running_input_state is not None:
             self._solved_input_state = self._running_input_state
@@ -1503,9 +1527,10 @@ class HIJassApp(ctk.CTk):
                 self._tab_renderers[name](result)
         self.assump_box.delete("1.0", "end")
         self.assump_box.insert("end", self._assess(result))
-        if "Current" in self._built_tabs and self._current_visible_tab() == "Current":
-            self._zoom_dirty_tabs.discard("Current")
-            self._render_current(result)
+        visible = self._current_visible_tab()
+        if visible in ("Current", "Results") and visible in self._built_tabs:
+            self._zoom_dirty_tabs.discard(visible)
+            self._tab_renderers[visible](result)
         self._render_references()
 
     def _render_scan_tab(self, result: Result):
