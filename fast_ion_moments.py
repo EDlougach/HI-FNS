@@ -7,7 +7,7 @@ from typing import Literal, Mapping
 import numpy as np
 
 from hotjass import physics
-from scientific_results import Grid, NumericalMetadata, Quantity, ScientificResult
+from scientific_results import Coordinate, Grid, NumericalMetadata, Quantity, ScientificResult
 
 
 AngularModel = Literal["isotropic", "birth_pitch_scattering", "parallel_only"]
@@ -51,6 +51,38 @@ class FastIonMomentSettings:
 
 
 @dataclass(frozen=True)
+class ResidenceSamples:
+    """Read-only quadrature contributions, indexed by component, radius and sample.
+
+    Population and energy density are contributions to sums, with the time
+    quadrature already applied. They are not values per keV. NaN marks
+    unavailable samples. Zero-population rows may lack speed coordinates.
+    """
+
+    normalized_time: np.ndarray
+    time_weights: np.ndarray
+    injection_energy_keV: np.ndarray
+    speed_ratio: np.ndarray
+    energy_keV: np.ndarray
+    survival: np.ndarray
+    population_density: np.ndarray
+    stored_energy_density: np.ndarray
+    pitch_second_moment: np.ndarray
+    radial_volume_weights_m3: np.ndarray | None
+
+
+@dataclass(frozen=True)
+class FastIonSpectrum:
+    """Conservative bins plus cumulative integrals on their energy edges."""
+
+    scope: str
+    entity: str | None
+    radial_index: int | None
+    grids: Mapping[str, Grid]
+    quantities: Mapping[str, Quantity]
+
+
+@dataclass(frozen=True)
 class FastIonMomentResult:
     snapshot: ScientificResult
     settings: FastIonMomentSettings
@@ -58,6 +90,7 @@ class FastIonMomentResult:
     quantities: Mapping[str, Quantity]
     assumptions: Mapping[str, str]
     numerical: NumericalMetadata
+    residence: ResidenceSamples | None = None
 
 
 def _values(result, key, shape):
@@ -107,12 +140,12 @@ def _pitch_second_moment(speed, birth_pitch, temperature, density, fuel, energy,
     return 1 / 3 + (birth_pitch**2 - 1 / 3) * memory
 
 
-def _residence(result, settings, rho, flat):
+def _residence(result, settings, rho, flat, retain, volume_weights):
     """Return component moments, retaining missing samples on the native grid."""
     shape = (len(result.beam_components), len(rho))
     moments = {key: np.full(shape, np.nan) for key in ("effective_lifetime", *_BASE)}
     if result.feasible is not True:
-        return moments, "none"
+        return moments, "none", None
     birth = _values(result, "component.birth_rate_density", shape)
     energy = _values(result, "component.injection_energy", (shape[0],))
     thermal = ("plasma.electron_density", "plasma.electron_temperature", "plasma.thermal_fuel_density")
@@ -124,7 +157,7 @@ def _residence(result, settings, rho, flat):
     else:
         profiles = result.grids.get("plasma_rho")
         if profiles is None or not np.array_equal(profiles.coordinates[0].values, rho):
-            return moments, "incompatible radial grids"
+            return moments, "incompatible radial grids", None
         density, temperature, fuel = (_values(result, f"{key}_profile", (len(rho),)) for key in thermal)
 
     angular = settings.angular_model
@@ -144,11 +177,23 @@ def _residence(result, settings, rho, flat):
             survival = _values(result, "component.delayed_survival", (*shape, count))
             weights = np.full(count, 1 / (count - 1))
             weights[[0, -1]] *= 0.5
+            time = np.linspace(0, 1, count)
+        else:
+            time, weights = np.empty(0), np.empty(0)
         method = "Native uniform-time delayed survival trapezoid"
     else:
         nodes, weights = np.polynomial.legendre.leggauss(settings.energy_points)
         time, weights = (nodes + 1) / 2, weights / 2
         method = "Gauss–Legendre in normalized slowing-down time; analytic no-loss lifetime"
+
+    if retain:
+        sample_shape = (*shape, len(time))
+        n_samples = np.full(sample_shape, np.nan)
+        w_samples = np.full(sample_shape, np.nan)
+        m2_samples = np.full(sample_shape, np.nan)
+        if not delayed or count < 2:
+            speeds = np.full(sample_shape, np.nan)
+            survival = np.full(sample_shape, 1.0 if not delayed else np.nan)
 
     for j, part in enumerate(result.beam_components):
         eb = energy[j]
@@ -182,6 +227,8 @@ def _residence(result, settings, rho, flat):
                 u, residence_weights = _speed(te, eb, part.species, time), weights
                 lifetime = tau
             moments["effective_lifetime"][j, k] = lifetime
+            if retain and not delayed:
+                speeds[j, k] = u
             if not rate > 0:
                 continue
             per_sample_energy = rate * tau * (eb * _JOULES_PER_KEV) * (u*u) * residence_weights
@@ -191,11 +238,32 @@ def _residence(result, settings, rho, flat):
             m2 = 1 / 3 if angular == "isotropic" else 1.0
             if angular == "birth_pitch_scattering" and w != 0:
                 m2 = _pitch_second_moment(u, birth_pitch[j, k], te, ne, fuel[k], eb, part.species, zeff, hdt)
+            if retain:
+                n_samples[j, k] = rate * tau * residence_weights
+                w_samples[j, k] = per_sample_energy
+                if m2 is not None:
+                    m2_samples[j, k] = m2
             if m2 is not None:
                 moments["pressure_parallel"][j, k] = 2 * np.sum(m2 * per_sample_energy)
                 moments["pressure_perpendicular"][j, k] = np.sum((1 - m2) * per_sample_energy)
 
-    return moments, method
+    samples = None
+    if retain:
+        empty = (moments["density"] == 0) & (moments["energy_density"] == 0)
+        n_samples[empty] = w_samples[empty] = 0.0
+        samples = _pack_samples(time, weights, energy, speeds, survival, n_samples, w_samples, m2_samples,
+                                volume_weights)
+    return moments, method, samples
+
+
+def _pack_samples(time, weights, energy, speed, survival, population, stored_energy, m2, volume_weights):
+    mapped_energy = energy[:, None, None] * speed**2
+    arrays = (time, weights, energy, speed, mapped_energy, survival, population, stored_energy, m2, volume_weights)
+    for array in arrays:
+        if array is not None:
+            array.setflags(write=False)
+    return ResidenceSamples(*arrays)
+
 
 
 def _ratio(num, den):
@@ -279,9 +347,14 @@ def _compare(catalog, reconstructed, native, key):
 
 
 def calculate_fast_ion_moments(
-    result: ScientificResult, settings: FastIonMomentSettings = FastIonMomentSettings(),
+    result: ScientificResult, settings: FastIonMomentSettings = FastIonMomentSettings(), *,
+    retain_residence: bool = False,
 ) -> FastIonMomentResult:
-    """Compare native diagnostics and local NBI moments without invoking the solver."""
+    """Compare native diagnostics and local NBI moments without invoking the solver.
+
+    Set retain_residence to keep the weighted samples for spectrum binning.
+    This leaves the moment arithmetic unchanged.
+    """
     if (result.backend, result.backend_version) != ("hotjass", "0.9.0"):
         raise ValueError("The reduced residence diagnostic requires a hotjass v0.9.0 snapshot.")
     flat = result.models.get("plasma") == "flat_0D"
@@ -306,8 +379,10 @@ def calculate_fast_ion_moments(
     angular_reason = (" Birth-pitch scattering requires the supported mean birth pitch and local fuel composition."
                       if settings.angular_model == "birth_pitch_scattering" else "")
     method = "No usable deposition grid"
+    samples = None
     if have_grid:
-        raw, method = _residence(result, settings, rho, flat)
+        raw, method, samples = _residence(result, settings, rho, flat, retain_residence,
+                                          weights if have_weights else None)
         if method == "incompatible radial grids":
             reason = "The plasma and deposition radial nodes differ; no radial interpolation is applied."
     else:
@@ -381,5 +456,159 @@ def calculate_fast_ion_moments(
                                           "volume_quadrature": "native deposition nodal weights"}),
         residual_quantity_ids=("reconstructed.total.profile.energy_pressure_residual",
                                "reconstructed.total.integrated_energy_pressure_residual"))
+    if retain_residence and samples is None:
+        count = len(result.beam_components)
+        energies = _values(result, "component.injection_energy", (count,))
+        empty = np.empty((count, len(rho), 0))
+        samples = _pack_samples(np.empty(0), np.empty(0), energies, empty, empty, empty, empty, empty,
+                                weights if have_weights else None)
     return FastIonMomentResult(result, settings, result.grids, MappingProxyType(catalog),
-                               MappingProxyType(assumptions), diagnostics)
+                               MappingProxyType(assumptions), diagnostics, samples)
+
+def _spectrum_components(snapshot, scope, entity):
+    components = snapshot.beam_components
+    if scope == "total" and entity is None:
+        return range(len(components))
+    if scope == "component" and entity in {c.id for c in components}:
+        return [i for i, c in enumerate(components) if c.id == entity]
+    if scope == "beamline" and entity in {line.id for line in snapshot.beamlines}:
+        return [i for i, c in enumerate(components) if c.beamline_id == entity]
+    if scope == "species" and entity in ("H", "D", "T"):
+        return [i for i, c in enumerate(components) if c.species == entity]
+    raise ValueError(f"Unknown spectrum selection: {scope!r}, {entity!r}.")
+
+
+def _spectrum_edges(energies, requested):
+    cutoffs = energies[np.isfinite(energies) & (energies > 0)]
+    if requested is None:
+        requested = np.linspace(0, max(cutoffs), 101) if cutoffs.size else ()
+    edges = np.asarray(requested, dtype=float)
+    if edges.ndim != 1 or not np.all(np.isfinite(edges)) or np.any(edges < 0) or np.any(np.diff(edges) <= 0):
+        raise ValueError("Spectrum edges must be finite, nonnegative and strictly increasing.")
+    # Prefer the exact component cutoff when a requested edge differs only
+    # by a few ulps. Keep all distinct component cutoffs themselves.
+    near_cutoff = np.any(np.abs(edges[:, None] - cutoffs) <= 8 * np.spacing(cutoffs), axis=1)
+    return np.unique(np.r_[0.0, edges[~near_cutoff], cutoffs])
+
+
+def _bin_residence(samples, component, radial, volume, edges, bins, at_zero):
+    """Add one component to particle, energy and pitch-energy bins."""
+    energy = samples.energy_keV[component, radial].ravel()
+    population = (samples.population_density[component, radial] * volume[:, None]).ravel()
+    stored = (samples.stored_energy_density[component, radial] * volume[:, None]).ravel()
+    pitch = samples.pitch_second_moment[component, radial].ravel()
+    cutoff = samples.injection_energy_keV[component]
+    known = np.isfinite(population) & np.isfinite(stored)
+    deposited = known & ((population != 0) | (stored != 0))
+    missing = ~known | (deposited & ~np.isfinite(energy))
+    valid = deposited & ~missing
+    # Round-off in native u at injection can put an endpoint a few ulps
+    # above E_b. Assign that contribution to the supported side only.
+    indices = np.maximum(0, np.searchsorted(edges, np.minimum(energy[valid], cutoff), side="left") - 1)
+    pitch_energy = np.zeros_like(stored[valid])
+    np.multiply(stored[valid], pitch[valid], out=pitch_energy, where=stored[valid] != 0)
+    zero = energy[valid] == 0
+    for i, contribution in enumerate((population[valid], stored[valid], pitch_energy)):
+        bins[i] += np.bincount(indices, weights=contribution, minlength=bins.shape[-1])
+        at_zero[i] += np.sum(contribution[zero])
+
+    if np.any(missing):
+        # A missing row can only contribute below its injection energy.
+        affected = (edges[:-1] < cutoff) if np.isfinite(cutoff) and cutoff > 0 else slice(None)
+        bins[:, affected] = np.nan
+        if samples.normalized_time[0] == 0:
+            at_zero[0] = np.nan
+
+
+def bin_fast_ion_spectrum(
+    result: FastIonMomentResult, *, scope: Literal["total", "component", "beamline", "species"] = "total",
+    entity: str | None = None, radial_index: int | None = None, bin_edges_keV=None,
+) -> FastIonSpectrum:
+    """Bin retained residence contributions in absolute energy.
+
+    Select entity by component ID, beamline ID or species symbol, as
+    appropriate for the scope. With radial_index set, return local density
+    and energy density. Otherwise
+    apply the stored nodal volumes to get particle count and stored energy.
+    The first bin includes zero, and bins include their right edges. All
+    injection cutoffs are added to the requested or default grid. Cumulative
+    values are evaluated at every bin edge, including any weight at E=0.
+    """
+    samples = result.residence
+    if samples is None:
+        raise ValueError("Calculate fast-ion moments with retain_residence=True before binning.")
+    components = _spectrum_components(result.snapshot, scope, entity)
+    edges = _spectrum_edges(samples.injection_energy_keV, bin_edges_keV)
+    widths = np.diff(edges)
+    bins = np.zeros((3, len(widths)))
+    at_zero = np.zeros(3)
+    integrated = radial_index is None
+    node_count = samples.energy_keV.shape[1]
+    if integrated:
+        radial = np.flatnonzero(samples.radial_volume_weights_m3 > 0) if samples.radial_volume_weights_m3 is not None else []
+        volumes = samples.radial_volume_weights_m3[radial] if len(radial) else np.empty(0)
+    else:
+        if type(radial_index) is not int or not 0 <= radial_index < node_count:
+            raise ValueError("Radial index is outside the native deposition grid.")
+        radial, volumes = [radial_index], np.ones(1)
+
+    unavailable = result.snapshot.feasible is not True
+    reason = "The selected residence samples or volume weights are unavailable."
+    if unavailable:
+        reason = result.snapshot.infeasible_reason or "A feasible snapshot is required."
+    elif components and not len(radial):
+        unavailable = True
+        reason = "Native radial volume weights are required for an integrated spectrum."
+    elif components and not len(samples.time_weights):
+        prefix = "reconstructed.component" if integrated else "reconstructed.component.profile"
+        quantity = result.quantities[f"{prefix}.density"]
+        densities = np.asarray(quantity.values, dtype=float)
+        if quantity.values is not None:
+            densities = densities[list(components)] if integrated else densities[list(components), radial_index]
+        unavailable = not np.all(densities == 0)
+        reason = "The native residence quadrature is unavailable."
+    if unavailable or not len(widths):
+        bins.fill(np.nan)
+        at_zero.fill(np.nan)
+    else:
+        for component in components:
+            _bin_residence(samples, component, radial, volumes, edges, bins, at_zero)
+
+    population, energy, pitch_energy = bins
+    particle_unit, energy_unit = ("1", "J") if integrated else ("m^-3", "J m^-3")
+    pressure_unit = "Pa m^3" if integrated else "Pa"
+    bin_grid, edge_grid = "energy_bin", "energy_edge"
+    grids = MappingProxyType({
+        grid: Grid(grid, (grid,), (len(coords),),
+                   (Coordinate(grid, "keV", (grid,), tuple(coords)),), location)
+        for grid, coords, location in ((bin_grid, edges[:-1] + widths / 2, "bin_centres"),
+                                       (edge_grid, edges, "bin_edges"))
+    })
+    quantities = {}
+    status = "infeasible" if result.snapshot.feasible is False else "not_computed"
+
+    def add(key, unit, value, source, *, grid=bin_grid, why=reason, undefined=None):
+        quantities[key] = _quantity(key, unit, value, source, (grid,), (grid,), reason=why,
+                                    unavailable=status, undefined=undefined)
+
+    for name, unit, values, zero in (("population", particle_unit, population, at_zero[0]),
+                                     ("stored_energy", energy_unit, energy, at_zero[1])):
+        add(f"{name}_bin", unit, values, "Sum of weighted residence contributions in each bin")
+        add(f"{name}_per_keV", "keV^-1" if unit == "1" else f"{unit} keV^-1",
+            values / widths, "Bin content divided by bin width")
+        cumulative = np.r_[zero, np.cumsum(values)]
+        add(f"cumulative_{name}", unit, cumulative, "Sum of contributions at or below each energy edge", grid=edge_grid)
+        add(f"cumulative_{name}_fraction", "1", _ratio(cumulative, cumulative[-1]),
+            "Cumulative content divided by the full spectrum integral", grid=edge_grid,
+            why="Fraction requires a complete spectrum with a positive integral.",
+            undefined=np.full_like(cumulative, cumulative[-1] == 0, dtype=bool))
+
+    add("pitch_second_moment", "1", _ratio(pitch_energy, energy),
+        "Assumed second moment weighted by stored-energy contributions",
+        why="Requires positive bin energy and available pitch moments for all contributing samples.",
+        undefined=energy == 0)
+    add("pressure_parallel_bin", pressure_unit, 2 * pitch_energy, "Twice the pitch-weighted bin energy")
+    add("pressure_perpendicular_bin", pressure_unit, energy - pitch_energy,
+        "Bin energy less the pitch-weighted bin energy")
+    add("pressure_kinetic_bin", pressure_unit, 2 / 3 * energy, "Two-thirds of bin energy")
+    return FastIonSpectrum(scope, entity, radial_index, grids, MappingProxyType(quantities))
