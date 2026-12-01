@@ -17,6 +17,34 @@
         "pattern": "[\\r\\n]"
       }
     },
+    "diagnostics": {
+      "type": "object",
+      "properties": {
+        "particle_balance": {
+          "type": "object",
+          "properties": {
+            "confinement_multiplier": {
+              "type": "number",
+              "minimum": 0.01,
+              "maximum": 1000
+            },
+            "gas_temperature_K": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          },
+          "required": [
+            "confinement_multiplier",
+            "gas_temperature_K"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "particle_balance"
+      ],
+      "additionalProperties": false
+    },
     "original_preset": {
       "description": "Built-in preset identifier. DANTE is accepted on load as a legacy alias for PONTE.",
       "enum": [

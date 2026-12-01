@@ -36,12 +36,19 @@ from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass
 from nbi_out_export import export_nbi_out
+from particle_balance import ParticleBalanceSettings, calculate_particle_balance
 from scientific_results_export import export_scientific_result
 from scientific_results_view import ScientificResultsView
 from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
                              export_hot_jass_config, is_hot_jass_config)
 
 matplotlib.use("TkAgg")
+
+PARTICLE_DEFAULTS = ParticleBalanceSettings()
+PARTICLE_FIELDS = (
+    ("Particle confinement multiplier", "confinement_multiplier", PARTICLE_DEFAULTS.confinement_multiplier),
+    ("Gas-equivalent temperature [K]", "gas_temperature_K", PARTICLE_DEFAULTS.gas_temperature_K),
+)
 
 SETTINGS_PATH = Path.home() / ".hi_jass" / "settings.json"
 
@@ -204,6 +211,7 @@ class Result:
     device: str = ""
     mode: str = "Operating point"
     original_preset: str | None = None
+    particle_settings: ParticleBalanceSettings = PARTICLE_DEFAULTS
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -512,6 +520,7 @@ class HIJassApp(ctk.CTk):
         self.last_result: Result | None = None
         self._current_cache = None
         self._scientific_cache = None
+        self._particle_cache = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
         self._running = False
         self._last_infeasible_key: str | None = None
@@ -798,6 +807,11 @@ class HIJassApp(ctk.CTk):
         ])
         row += 1
 
+        diagnostics = CollapsibleSection(rail, "Particle balance diagnostics", expanded=False)
+        diagnostics.grid(row=row, column=0, sticky="ew", pady=4)
+        self._add_entries(diagnostics.body, "diagnostics", PARTICLE_FIELDS)
+        row += 1
+
         # Second Run button at the foot of the input rail, so the user does not
         # have to scroll back up after changing a model. Kept in lock-step with
         # the top button by _configure_run_buttons().
@@ -1022,7 +1036,10 @@ class HIJassApp(ctk.CTk):
         return self.tv_scan.get() if self.mode == "Scan" else self.tv_op.get()
 
     def _build_scientific_tab(self):
-        self.scientific_view = ScientificResultsView(self.tv_op.tab("Results"), export=self._export_scientific)
+        self.scientific_view = ScientificResultsView(
+            self.tv_op.tab("Results"), export=self._export_scientific,
+            particle_balance=lambda: self._particle_balance(*self._scientific_cache),
+        )
         self.scientific_view.pack(fill="both", expand=True)
 
     def _render_scientific(self, result):
@@ -1034,6 +1051,16 @@ class HIJassApp(ctk.CTk):
             self._scientific_cache = (result, scientific)
         if self.scientific_view.result is not self._scientific_cache[1]:
             self.scientific_view.set_result(self._scientific_cache[1])
+
+    def _particle_balance(self, snapshot, scientific):
+        settings = snapshot.particle_settings
+        cached = self._particle_cache
+        if cached is not None and cached[0] is snapshot and cached[1] == settings:
+            return cached[2]
+        balance = calculate_particle_balance(scientific, settings)
+        if snapshot is self.last_result:
+            self._particle_cache = (snapshot, settings, balance)
+        return balance
 
     def _export_scientific(self, format_):
         cached = self._scientific_cache
@@ -1069,7 +1096,8 @@ class HIJassApp(ctk.CTk):
                 export_nbi_out(snapshot.model, snapshot.op, scientific, path,
                                current=current_cache[1], options=options)
             else:
-                export_scientific_result(scientific, path, format=format_, stale=stale)
+                export_scientific_result(scientific, path, format=format_, stale=stale,
+                                         particle_balance=self._particle_balance(snapshot, scientific))
         except (OSError, ValueError, TypeError) as exc:
             self.scientific_view.feedback.configure(text="Export failed")
             messagebox.showerror("Scientific export failed", str(exc), parent=self)
@@ -1474,6 +1502,10 @@ class HIJassApp(ctk.CTk):
         # solved model remains the snapshot used by result tabs and exports.
         model = HotJassModel()
         errors = self._apply_inputs(model)
+        try:
+            particle_settings = self._particle_settings()
+        except (ValueError, OverflowError) as exc:
+            errors.append(str(exc))
         if errors:
             self._refresh_dirty()
             self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
@@ -1485,12 +1517,12 @@ class HIJassApp(ctk.CTk):
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker,
-                         args=(model, self.active_device, self.mode, self._original_preset),
+                         args=(model, self.active_device, self.mode, self._original_preset, particle_settings),
                          daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
-    def _worker(self, model, device, mode, original_preset):
+    def _worker(self, model, device, mode, original_preset, particle_settings):
         try:
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
@@ -1503,7 +1535,7 @@ class HIJassApp(ctk.CTk):
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
                 volume_m3=model.plasma_volume(), model=model, device=device, mode=mode,
-                original_preset=original_preset,
+                original_preset=original_preset, particle_settings=particle_settings,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1535,6 +1567,7 @@ class HIJassApp(ctk.CTk):
         if result is not self.last_result:
             self._current_cache = None
             self._scientific_cache = None
+            self._particle_cache = None
             if "Current" in self._built_tabs:
                 # Results may prepare the diagnostic before Current is shown.
                 self._zoom_dirty_tabs.add("Current")
@@ -3388,6 +3421,9 @@ class HIJassApp(ctk.CTk):
         self._set_entry("aux.icrh_f_e", 0.5)
         self._set_entry("aux.icrh_f_i", 0.5)
 
+        if "diagnostics.confinement_multiplier" in self.entries:
+            for _, field, default in PARTICLE_FIELDS:
+                self._set_entry(f"diagnostics.{field}", default)
         self.active_device = name
         self._original_preset = name
         self._highlight_active_preset()
@@ -3486,12 +3522,42 @@ class HIJassApp(ctk.CTk):
             entries.update({f"beam{i}.{key}": value for key, value in defaults.items()})
             controls[f"beam{i}_shine_through"] = "Manual"
             controls[f"beam{i}_co_current"] = "co"
+        entries.update({f"diagnostics.{field}": default for _, field, default in PARTICLE_FIELDS})
         self._apply_config_inputs(entries, controls, "NEW MACHINE", None)
+
+    def _particle_settings(self):
+        try:
+            values = {field: float(self.entries[f"diagnostics.{field}"].get())
+                      for _, field, _ in PARTICLE_FIELDS}
+        except ValueError as exc:
+            raise ValueError("Particle balance diagnostic inputs must be numbers.") from exc
+        return ParticleBalanceSettings(**values)
+
+    @classmethod
+    def _decode_particle_settings(cls, document):
+        if "diagnostics" not in document:
+            return PARTICLE_DEFAULTS
+        block = document["diagnostics"]
+        cls._require_config_keys(block, ("particle_balance",), "diagnostics")
+        values = block["particle_balance"]
+        cls._require_config_keys(values, tuple(field for _, field, _ in PARTICLE_FIELDS),
+                                 "diagnostics.particle_balance")
+        if any(type(value) not in (int, float) for value in values.values()):
+            raise ValueError("Particle balance diagnostic inputs must be numbers.")
+        return ParticleBalanceSettings(**values)
+
+    @staticmethod
+    def _particle_config(settings):
+        if settings == PARTICLE_DEFAULTS:
+            return {}
+        return {"diagnostics": {"particle_balance": dataclasses.asdict(settings)}}
 
     def _config_document(self):
         inputs = {}
         for key, raw in self._rail_values().items():
             section, field = key.split(".", 1)
+            if section == "diagnostics":
+                continue
             value = raw.strip()
             if not value:
                 parsed = None
@@ -3511,7 +3577,7 @@ class HIJassApp(ctk.CTk):
         document = {
             "type": self.CONFIG_TYPE, "schema_version": self.CONFIG_VERSION,
             "machine_name": self.active_device, "units": self.CONFIG_UNITS,
-            "inputs": inputs, "controls": controls,
+            "inputs": inputs, "controls": controls, **self._particle_config(self._particle_settings()),
         }
         if self._original_preset is not None:
             document["original_preset"] = self._original_preset
@@ -3536,7 +3602,7 @@ class HIJassApp(ctk.CTk):
         if type(version) is not int or version != self.CONFIG_VERSION:
             raise ValueError(f"Unsupported configuration schema version {version!r}")
         self._require_config_keys(document, ("type", "schema_version", "machine_name", "units", "inputs", "controls"),
-                                  "Configuration", optional=("original_preset",))
+                                  "Configuration", optional=("original_preset", "diagnostics"))
         name = document["machine_name"]
         if not isinstance(name, str) or not name.strip() or any(c in name for c in "\r\n"):
             raise ValueError("machine_name must be a non-empty single line")
@@ -3550,7 +3616,8 @@ class HIJassApp(ctk.CTk):
         groups = {}
         for key in self.entries:
             section, field = key.split(".", 1)
-            groups.setdefault(section, set()).add(field)
+            if section != "diagnostics":
+                groups.setdefault(section, set()).add(field)
         inputs = document["inputs"]
         self._require_config_keys(inputs, groups, "inputs")
         entries = {}
@@ -3598,6 +3665,8 @@ class HIJassApp(ctk.CTk):
         errors = HIJassApp._apply_inputs(staged, staged_model, allow_unset=True, inactive_fallbacks=inactive_fallbacks)
         if errors:
             raise ValueError(", ".join(errors))
+        entries.update({f"diagnostics.{key}": str(value) for key, value in
+                        dataclasses.asdict(self._decode_particle_settings(document)).items()})
         return entries, controls, name, preset
 
     def _save_config(self):
@@ -3753,6 +3822,7 @@ class HIJassApp(ctk.CTk):
             ],  # Same row order as operating_point's per-component arrays.
             "operating_point": dataclasses.asdict(op),
             "summary": result.summary,
+            **self._particle_config(result.particle_settings),
         }
         def json_values(value):
             if isinstance(value, dict):
@@ -3811,6 +3881,14 @@ class HIJassApp(ctk.CTk):
             self.status.configure(text="Invalid: run record direction flags must be +1 or -1",
                                   text_color="#c0504d")
             return
+
+        try:
+            particle_settings = self._decode_particle_settings(record)
+        except (ValueError, OverflowError) as exc:
+            self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
+            return
+        for key, value in dataclasses.asdict(particle_settings).items():
+            self._set_entry(f"diagnostics.{key}", value)
 
         def set_entry(key, value):
             if key in self.entries:

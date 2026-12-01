@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 from benchmarks.scientific_results_acceptance import preset
 from hotjass_results import from_hotjass
+from particle_balance import ParticleBalanceSettings, calculate_particle_balance
 from scientific_results import Quantity
 from scientific_results_export import export_scientific_result, scientific_document
 
@@ -133,6 +134,38 @@ class ScientificExportTests(unittest.TestCase):
                         self.assertIsNone(next(reader, None))
                 self.assertEqual(seen, {("point", key) for key in expected["quantities"]}
                                  | {("scan", key) for key in expected["scan"]["quantities"]})
+
+    def test_particle_extension_preserves_base_json_and_csv(self):
+        for result in (self.result, from_hotjass(model := preset("PONTE"), model.operating_point(n_e=1e19))):
+            balance = calculate_particle_balance(result, ParticleBalanceSettings(3.0, 320.0))
+            base = scientific_document(result, stale=True)
+            data = scientific_document(result, stale=True, particle_balance=balance)
+            self.assertEqual({key: value for key, value in data.items() if key != "extensions"}, base)
+            extension = data["extensions"]["particle_balance"]
+            self.assertEqual(extension["settings"], {"confinement_multiplier": 3.0, "gas_temperature_K": 320.0})
+            self.assertEqual(extension["quantities"]["species.D.external_demand"]["values"],
+                             balance.species["D"]["external_demand"].values)
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "particle.zip"
+                export_scientific_result(result, path, format="csv", stale=True, particle_balance=balance)
+                with ZipFile(path) as archive:
+                    manifest = strict_json(archive.read("manifest.json"))
+                    tables = [table for table in manifest["tables"] if table["scope"] == "particle_balance"]
+                    self.assertTrue(tables)
+                    meta = manifest["extensions"]["particle_balance"]["quantities"]
+                    rows = {}
+                    for table in tables:
+                        with TextIOWrapper(archive.open(table["file"]), encoding="utf-8") as file:
+                            rows.update((row["quantity_id"], row) for row in csv.DictReader(file))
+                    self.assertEqual(rows.keys(), extension["quantities"].keys())
+                    for key, row in rows.items():
+                        expected = extension["quantities"][key]
+                        self.assertEqual(json.loads(row["value_json"] or "null"), expected["values"])
+                        self.assertEqual(row["sample_status"], expected["availability"])
+                        self.assertEqual(meta[key]["reason"], expected["reason"])
+                        self.assertEqual(meta[key]["unit"], expected["unit"])
+        with self.assertRaisesRegex(ValueError, "same solved snapshot"):
+            scientific_document(replace(result), particle_balance=balance)
 
     def test_failed_write_preserves_existing_destination(self):
         with tempfile.TemporaryDirectory() as work:

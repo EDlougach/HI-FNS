@@ -2,6 +2,8 @@
 
 ## Unreleased — HI-FNS 0.2.0
 
+- Added **Particle Balance** to Results. Scientific JSON and CSV ZIP include isotope and beam particle budgets, reaction rates, gas equivalents and solved diagnostic settings.
+
 - Added **Export NBI_OUT** in Results with the HOT-JASS v1 grid, pressure conventions and fixed-width records. [Format and limitations](docs/USER_GUIDE.md#hot-jass-nbi_out-v1)
 
 - Added the **Results** tab with scalar, native-grid profile, beam and provenance tables. Scientific JSON and CSV ZIP exports preserve the solved snapshot, including scan data and reasons for unavailable values. [Scientific results and exports](docs/HI-FNS_User_Manual.md#scientific-results)
@@ -27,7 +29,7 @@ First basic Linux source release of the verified application at revision `81aa8e
 
 ## Distribution preparation
 
-The next Linux source distribution needs `hi_fns_app.py`, `hot_jass_config.py`, `scientific_results.py`, `hotjass_results.py`, `scientific_results_view.py`, `scientific_results_export.py`, and `nbi_out_export.py`, alongside `run_hi_fns.sh` and `requirements.txt`. Add these modules to the next curated manifest. The v0.1.0 inventory documents that release.
+The next Linux source distribution needs `hi_fns_app.py`, `hot_jass_config.py`, `scientific_results.py`, `hotjass_results.py`, `scientific_results_view.py`, `scientific_results_export.py`, `nbi_out_export.py`, and `particle_balance.py`, alongside `run_hi_fns.sh` and `requirements.txt`. Add these modules to the next curated manifest. The v0.1.0 inventory documents that release.
 
 Use a Linux source release with the existing launcher for the first distribution. The curated distribution includes the license, source, requirements, current Markdown documentation and examples. The application uses its built-in feedback-bar icon. The launcher installs the shared library from its Git tag and resolves GUI dependencies from their declared minimum versions. The [verified environment](benchmarks/results/release-candidate.md) is a reference for a tested dependency lock if exact installation repeatability is needed.
 

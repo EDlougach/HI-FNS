@@ -680,6 +680,30 @@ def scientific_results(test):
         app._apply_preset("TCV")
     test.edit({"plasma.delayed_loss_factor": 1.0, "beam0.frac_full": 0.0, "beam0.frac_half": 60.0,
                "beam0.frac_third": 40.0, "beam0.vertical_angle_deg": 6})
+    saved = test.work / "particle-config.json"
+    test.edit({"diagnostics.confinement_multiplier": 4.5, "diagnostics.gas_temperature_K": 310})
+    native = app._config_document()
+    assert native["diagnostics"]["particle_balance"] == {"confinement_multiplier": 4.5, "gas_temperature_K": 310}
+    test.dialog(app._save_config, "asksaveasfilename", saved)
+    assert read_json(saved) == native
+    legacy = {key: value for key, value in native.items() if key != "diagnostics"}
+    legacy_path = test.work / "particle-legacy.json"
+    legacy_path.write_text(json.dumps(legacy))
+    test.dialog(app._load_config, "askopenfilename", legacy_path)
+    assert app._particle_settings() == gui.PARTICLE_DEFAULTS
+    bad = deepcopy(native)
+    bad["diagnostics"]["particle_balance"]["confinement_multiplier"] = 1001
+    legacy_path.write_text(json.dumps(bad))
+    test.dialog(app._load_config, "askopenfilename", legacy_path)
+    assert app.status.cget("text").startswith("Config not loaded:")
+    assert app._particle_settings() == gui.PARTICLE_DEFAULTS
+    test.dialog(app._load_config, "askopenfilename", saved)
+    assert app._config_document() == native
+    app._save_settings()
+    assert float(read_json(test.settings)["diagnostics.gas_temperature_K"]) == 310
+    test.edit({"diagnostics.confinement_multiplier": 0.001})
+    assert app._run() is False and "between 0.01 and 1000" in app.status.cget("text")
+    test.edit({"diagnostics.confinement_multiplier": 4.5})
     assert app._run()
     first = test.solved()
     assert first.op.feasible and app._scientific_cache is None and not test.current_calls
@@ -703,7 +727,8 @@ def scientific_results(test):
 
     with patch.object(gui.HotJassModel, "operating_point", side_effect=AssertionError("unexpected solve")), \
          patch.object(gui.HotJassModel, "density_scan", side_effect=AssertionError("unexpected scan")), \
-         patch.object(gui, "from_hotjass", wraps=gui.from_hotjass) as adapt:
+         patch.object(gui, "from_hotjass", wraps=gui.from_hotjass) as adapt, \
+         patch.object(gui, "calculate_particle_balance", wraps=gui.calculate_particle_balance) as particle:
         test.tab("Results")
         snapshot = view.result
         assert test.current_calls == [first.op] and adapt.call_count == 1
@@ -759,6 +784,11 @@ def scientific_results(test):
             export("json", json_path)
             assert writer.call_args.args[0] is snapshot
         assert read_json(json_path)["export"]["inputs_stale"] is False
+        balance = app._particle_cache[2]
+        assert particle.call_count == 1 and balance.snapshot is snapshot
+        data = read_json(json_path)["extensions"]["particle_balance"]
+        assert data["settings"] == native["diagnostics"]["particle_balance"]
+        assert data["quantities"]["species.D.external_demand"]["values"] == balance.species["D"]["external_demand"].values
         nbi_path = test.work / "nbi_out.dat"
         with patch.object(gui, "export_nbi_out", wraps=gui.export_nbi_out) as nbi_writer:
             nbi_export(nbi_path, cancel=True)
@@ -773,6 +803,25 @@ def scientific_results(test):
         for width, height in DIMENSIONS:
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
+            switch("Particle Balance")
+            choose(view.primary, "Species")
+            choose(view.entity, "H")
+            assert "Thermal inventory\t0.0" in copy()
+            choose(view.entity, "D")
+            assert "Signed external demand" in copy() and "Effective net exhaust" in copy()
+            choose(view.primary, "Beamlines")
+            assert "surviving" in copy().lower()
+            choose(view.primary, "Energy components")
+            choose(view.entity, "NBI-1 · D · E/3")
+            assert "NBI-1 · D · E/3" in copy()
+            choose(view.primary, "Reactions")
+            choose(view.entity, "Beam–beam")
+            assert "D–D proton branch" in copy()
+            choose(view.primary, "Assumptions")
+            assert "Gas-equivalent temperature [K]\t310.0" in copy()
+            assert view.particle_note.winfo_x() + view.particle_note.winfo_width() <= view.filters.winfo_width()
+            assert app._particle_cache[2] is balance
+            test.capture(f"particle-balance-{width}")
             switch("Scalars")
             choose(view.primary, "Residuals")
             assert "stationary thermal power residual" in copy()
@@ -813,7 +862,7 @@ def scientific_results(test):
             switch("Provenance")
             text = copy()
             assert "Result.schema" in text and "Grid.delayed_speed" in text and "Inputs.tokamak" in text
-            test.edit({"plasma.central_density": 9e19})
+            test.edit({"diagnostics.gas_temperature_K": 330})
             test.pump()
             assert app.result_input_notice.winfo_ismapped()
             assert view.result is snapshot
@@ -821,6 +870,8 @@ def scientific_results(test):
             with ZipFile(zip_path) as archive:
                 manifest = json.loads(archive.read("manifest.json"))
             assert manifest["export"]["inputs_stale"]
+            assert manifest["extensions"]["particle_balance"]["settings"]["gas_temperature_K"] == 310
+            assert any(row["scope"] == "particle_balance" for row in manifest["tables"])
             assert manifest["result"]["effective_inputs"]["operating_density_m3"] == first.op.ne0_m3
             assert "component.delayed_survival" in manifest["result"]["quantities"]
             assert "fusion.total_power" in manifest["result"]["quantities"]
@@ -846,7 +897,7 @@ def scientific_results(test):
             test.tab("Current")
             test.tab("Results")
             assert app._scientific_cache[0] is app._current_cache[0] is first
-        assert test.current_calls == [first.op] and adapt.call_count == 1
+        assert test.current_calls == [first.op] and adapt.call_count == particle.call_count == 1
 
     # A new solve invalidates both caches, even if a hidden Current tab was built.
     test.tab("Dashboard")
@@ -869,12 +920,19 @@ def scientific_results(test):
     assert partial["quantities"]["power.nbi_captured"]["values"] == second.op.P_capt_w
     assert partial["quantities"]["fusion.total_power"]["availability"] == "infeasible"
     assert partial["quantities"]["fusion.total_power"]["values"] is None
+    switch("Particle Balance")
+    choose(view.primary, "Species")
+    choose(view.entity, "D")
+    view.copy_button.invoke()
+    assert "Signed external demand\tN/A" in app.clipboard_get()
+    assert second.particle_settings == gui.PARTICLE_DEFAULTS
+    assert app._particle_cache[0] is second
     nbi_export(nbi_path)
     assert b"STATUS            -3\n" in nbi_path.read_bytes()
     test.tab("Current")
     assert len(test.current_calls) == 2
     assert any("infeasible" in text.get_text().lower() for ax in app.current_fig.axes for text in ax.texts)
-    print("Results: four views, native grids, clipboard, scientific and NBI_OUT exports, stale and "
+    print("Results: five views, native grids, clipboard, scientific and NBI_OUT exports, stale and "
           "infeasible results, and shared caches passed "
           "at 1360 × 880 and 1920 × 1080", flush=True)
 

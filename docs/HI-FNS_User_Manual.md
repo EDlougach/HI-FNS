@@ -167,7 +167,11 @@ may take a moment to appear the first time; subsequent visits reuse it.
 Open **Results** after a run. **Scalars** groups quantities by physical category,
 **Profiles** displays numerical tables on the native grids, **Beams** selects a
 beamline, energy component or species, and **Provenance** shows solved inputs,
-models, grid definitions and numerical residuals. For delayed-loss survival,
+models, grid definitions and numerical residuals. **Particle Balance** shows
+H/D/T inventories, component and beamline ledgers, fusion rates, signed
+fuelling and removal, and diagnostic assumptions. The two particle diagnostic
+inputs are saved with the solved case. See the [Particle Balance guide](USER_GUIDE.md#particle-balance).
+For delayed-loss survival,
 select a component and radius to inspect its local speed grid. Quantity details
 give units, reference frames, normalization, applicability and reasons for
 unavailable data. **Copy table** copies the selected table and its metadata.
@@ -177,7 +181,7 @@ schema version. **Export CSV** saves a ZIP with tables grouped by native grid
 and dimensions. Its `manifest.json` holds coordinates, integration weights,
 units and provenance. CSV sample indices are zero-based, and `value_json`
 preserves numerical precision. Both formats include available density-scan
-series and record whether the editable inputs have changed since the solve.
+series, a particle balance extension, and the stale-result flag.
 See the [export field guide](USER_GUIDE.md#scientific-exports).
 
 The tab reuses the Current diagnostic and does not run the solver. Exports

@@ -70,11 +70,35 @@ def _record(value, path, non_finite):
     return value
 
 
-def scientific_document(result: ScientificResult, *, stale: bool = False):
+def scientific_document(result: ScientificResult, *, stale: bool = False, particle_balance=None):
     """Build the strict-JSON scientific document from one solved snapshot."""
     non_finite = []
     data = _record(result, ("result",), non_finite)
-    return {"format": FORMAT, "export": {"inputs_stale": stale, "non_finite_fields": non_finite}, "result": data}
+    document = {"format": FORMAT, "export": {"inputs_stale": stale, "non_finite_fields": non_finite}, "result": data}
+    if particle_balance is not None:
+        if particle_balance.snapshot is not result:
+            raise ValueError("Particle balance and scientific results must use the same solved snapshot.")
+        balance = particle_balance
+        quantities = {"effective_confinement_time": balance.confinement_time}
+        for scope, rows in (("species", balance.species), ("beamline", balance.beamlines),
+                            ("component", balance.components), ("reaction", balance.reactions)):
+            quantities.update({f"{scope}.{entity}.{key}": quantity for entity, row in rows.items()
+                               for key, quantity in row.items()})
+        extension = {
+            "version": 1,
+            "settings": balance.settings,
+            "assumptions": {
+                "inventory": "Fixed solved thermal H/D/T inventory",
+                "confinement": "Effective particle confinement includes recycling",
+                "fusion_products": "Production reported separately; retention is unspecified",
+                "gas_equivalent": "Ideal diatomic gas; effective net exhaust and additional removal "
+                                  "give no estimate of actual pump throughput",
+            },
+            "quantities": quantities,
+        }
+        document["extensions"] = {"particle_balance": _record(
+            extension, ("extensions", "particle_balance"), non_finite)}
+    return document
 
 
 def _shape(values, depth):
@@ -122,6 +146,9 @@ def _csv_archive(document, file):
     catalogues = [("point", result["quantities"])]
     if result["scan"] is not None:
         catalogues.append(("scan", result["scan"]["quantities"]))
+    balance = document.get("extensions", {}).get("particle_balance")
+    if balance is not None:
+        catalogues.append(("particle_balance", balance["quantities"]))
     groups = {}
     manifest_tables = []
     for scope, quantities in catalogues:
@@ -171,11 +198,12 @@ def atomic_output(path):
             temporary.unlink(missing_ok=True)
 
 
-def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False):
+def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False,
+                             particle_balance=None):
     """Write JSON or a CSV ZIP atomically, retaining any existing file on failure."""
     if format not in ("json", "csv"):
         raise ValueError(f"Unknown scientific export format: {format}")
-    document = scientific_document(result, stale=stale)
+    document = scientific_document(result, stale=stale, particle_balance=particle_balance)
     with atomic_output(path) as file:
         if format == "csv":
             _csv_archive(document, file)

@@ -58,6 +58,14 @@ In **Results**, choose **Export JSON** or **Export CSV**. Both export the comple
 
 Use scientific exports for analysis or sharing. **Load run record (JSON)...** uses the separate HI-FNS run-record format.
 
+### Particle Balance
+
+Expand **Particle balance diagnostics** at the bottom of the input rail. Set the particle confinement multiplier (0.01–1000, default 2.0) and effective gas temperature in kelvin (positive, default 273.15 K), then press **Run** to include the assumptions in the next solved snapshot. The multiplier acts on the solved electron energy confinement time. Presets and NEW MACHINE reset both fields. [Configuration settings](CONFIGURATION.md#particle-balance-settings)
+
+In **Results → Particle Balance**, use **Species**, **Beamlines**, **Energy components**, **Reactions** or **Assumptions**. Species rows preserve zero inventories and negative external demand. Positive demand is required fuelling. Negative demand gives the additional isotope removal needed to hold the solved mix. Effective net exhaust includes recycling. Gas-equivalent throughput uses an ideal diatomic conversion and carries no estimate of actual pumping capacity or pump throughput. Select a row for its source, applicability and unavailable-data reason. **Copy table** copies the selected table with its metadata.
+
+Scientific JSON and CSV ZIP carry the optional versioned `extensions.particle_balance` block with solved settings and assumptions. In JSON, the block contains named quantities. In CSV ZIP, its quantities use the existing manifest and CSV layout under the `particle_balance` table scope. The native scientific schema and NBI_OUT v1 format are unchanged. Exports of stale results retain the saved diagnostic settings.
+
 ### HOT-JASS NBI_OUT v1
 
 In **Results**, select **Export NBI_OUT** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.

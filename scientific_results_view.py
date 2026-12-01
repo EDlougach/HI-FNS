@@ -10,7 +10,7 @@ from nbi_out_export import NBIOutOptions, PRESSURE_MODELS
 from scientific_results import Quantity
 
 
-VIEWS = ("Scalars", "Profiles", "Beams", "Provenance")
+VIEWS = ("Scalars", "Profiles", "Beams", "Provenance", "Particle Balance")
 ENTITY_AXES = ("beamline", "component", "species")
 CATEGORIES = {
     "geometry": "Geometry", "plasma": "Plasma", "fast_ion": "Fast ions",
@@ -51,9 +51,10 @@ def _properties(value, prefix):
 
 
 class ScientificResultsView(ctk.CTkFrame):
-    def __init__(self, parent, *, export):
+    def __init__(self, parent, *, export, particle_balance):
         super().__init__(parent, fg_color="transparent")
         self.result = None
+        self.particle_balance = particle_balance
         self.rows = []
         self.details = []
         self.columns = ()
@@ -90,6 +91,8 @@ class ScientificResultsView(ctk.CTkFrame):
             menu.bind("<<ComboboxSelected>>", self._filter)
         self.entity.bind("<<ComboboxSelected>>", lambda _: self._show_table())
         self.radius.bind("<<ComboboxSelected>>", lambda _: self._show_table())
+
+        self.particle_note = ctk.CTkLabel(self.filters, text="Effective net exhaust · gas equivalent only")
 
         pane = ctk.CTkFrame(self, fg_color="transparent")
         pane.grid(row=3, column=0, sticky="nsew")
@@ -188,6 +191,8 @@ class ScientificResultsView(ctk.CTkFrame):
             self._menu(self.primary, ("All categories", *CATEGORIES.values()))
         elif view == "Beams":
             self._menu(self.primary, ("Beamlines", "Energy components", "Species"))
+        elif view == "Particle Balance":
+            self._menu(self.primary, ("Species", "Beamlines", "Energy components", "Reactions", "Assumptions"))
         elif view == "Profiles":
             quantities = list(self.result.quantities.values())
             if self.result.scan:
@@ -223,8 +228,17 @@ class ScientificResultsView(ctk.CTkFrame):
     def _filter(self, _event=None):
         for menu in (self.secondary, self.entity, self.radius):
             menu.pack_forget()
+        self.particle_note.pack_forget()
         view = self.view.get()
-        if view == "Profiles":
+        if view == "Particle Balance":
+            group = self.primary.get()
+            options = {"Species": ("H", "D", "T"), "Beamlines": self._entities("beamline"),
+                       "Energy components": self._entities("component"),
+                       "Reactions": ("Thermal", "Beam-target", "Beam–beam")}.get(group, ())
+            if options:
+                self._menu(self.entity, options)
+            self.particle_note.pack(side="left", padx=5)
+        elif view == "Profiles":
             options = self.profile_groups[self.primary.get()]
             self._menu(self.secondary, tuple(options), expand=True)
             q = options[self.secondary.get()]
@@ -294,6 +308,38 @@ class ScientificResultsView(ctk.CTkFrame):
             meta += tuple((measure.id, f"{measure.definition} · {measure.method}") for measure in grid.measures)
         return columns, rows, [meta] * len(rows)
 
+    def _particle_table(self):
+        balance = self.particle_balance()
+        group = self.primary.get()
+        index = self.entity.current()
+        if group == "Assumptions":
+            rows = (
+                ("Particle confinement multiplier", _text(balance.settings.confinement_multiplier)),
+                ("Gas-equivalent temperature [K]", _text(balance.settings.gas_temperature_K)),
+                ("Effective confinement time [s]", _text(balance.confinement_time.values)),
+                ("Exhaust", "Effective net plasma loss, including recycling"),
+                ("Removal", "Additional isotope removal needed to hold the solved mix"),
+                ("Gas conversion", "Ideal diatomic equivalent; actual pump throughput is unavailable"),
+                ("Fusion products", "D–D triton production reported separately; retention unspecified"),
+            )
+            details = [tuple(zip(("Property", "Value"), row)) for row in rows]
+            details[2] = self._metadata(balance.confinement_time)
+            return ("Property", "Value"), rows, details
+
+        catalog = {"Species": balance.species, "Beamlines": balance.beamlines,
+                   "Energy components": balance.components, "Reactions": balance.reactions}[group]
+        quantities = tuple(catalog.values())[index] if index >= 0 else {}
+        labels = {"inventory": "Thermal inventory", "surviving_supply": "Surviving beam supply",
+                  "effective_exhaust": "Effective net exhaust", "external_demand": "Signed external demand",
+                  "fuelling": "Required fuelling", "additional_removal": "Additional removal",
+                  "dt": "D–T", "dd_n": "D–D neutron branch", "dd_p": "D–D proton branch"}
+        order = ("inventory", "surviving_supply", "fusion_consumption", "effective_exhaust", "external_demand",
+                 "fuelling", "additional_removal")
+        keys = dict.fromkeys((*[key for key in order if key in quantities], *quantities))
+        rows = [(labels.get(key, _label(key)), _text(quantities[key].values), quantities[key].unit,
+                 quantities[key].availability.replace("_", " ")) for key in keys]
+        return ("Quantity", "Value", "Unit", "Status"), rows, [self._metadata(quantities[key]) for key in keys]
+
     def _show_table(self):
         self.feedback.configure(text="")
         r = self.result
@@ -301,6 +347,8 @@ class ScientificResultsView(ctk.CTkFrame):
         columns, rows, details = ("Quantity", "Value", "Unit", "Status"), [], []
         if r is not None and view == "Profiles":
             columns, rows, details = self._profile()
+        elif r is not None and view == "Particle Balance":
+            columns, rows, details = self._particle_table()
         elif r is not None and view == "Provenance":
             columns = ("Property", "Value")
             status = {"backend": r.backend, "backend_version": r.backend_version, "schema": r.schema_version,
@@ -377,10 +425,15 @@ class ScientificResultsView(ctk.CTkFrame):
         title = [("Solved case", r.device or "Solved case"), ("View", self.view.get())]
         if self.view.get() in ("Scalars", "Beams"):
             title.append(("Selection", self.entity.get() if self.view.get() == "Beams" else self.primary.get()))
+        if self.view.get() == "Particle Balance":
+            title.append(("Selection", self.primary.get() + (
+                f" · {self.entity.get()}" if self.primary.get() != "Assumptions" and self.entity.winfo_manager() else "")))
         if self.view.get() == "Profiles":
             title.extend(self.details[0])
         columns, rows = self.columns, self.rows
-        if self.view.get() in ("Scalars", "Beams"):
+        if self.view.get() in ("Scalars", "Beams") or (
+            self.view.get() == "Particle Balance" and self.primary.get() != "Assumptions"
+        ):
             extra = ("Source", "Provenance", "Reason", "Reference frame", "Normalization", "Applicability",
                      "Applicability reason", "Model active")
             columns += extra

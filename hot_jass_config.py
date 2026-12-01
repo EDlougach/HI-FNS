@@ -232,8 +232,10 @@ def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
         "HOT-JASS stores the central density only.",
         f"Preset provenance omitted ({source.get('original_preset') or 'none'}). HOT-JASS recognizes presets by name.",
         "Web-only diagnostics use taup_over_tauE=2 and fast_ion_pressure=Isotropic. "
-        "HI-FNS has no corresponding rail settings.",
+        "These defaults preserve the existing HOT-JASS conversion.",
     ]
+    if "diagnostics" in source:
+        notes.append("HI-FNS particle balance settings omitted: use HI-FNS JSON to preserve them.")
     name = source["machine_name"]
     if name in ("DANTE", "SANTE"):
         notes.append(f"HOT-JASS treats the name {name} as a PONTE alias.")
