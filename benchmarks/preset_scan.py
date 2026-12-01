@@ -127,19 +127,20 @@ class RailFrame:
         return RailFrame(self.values)
 
 
-def web_model(path, name):
+def web_rail(path):
     tree = ast.parse(path.read_bytes(), filename=str(path))
     nodes = assignments(tree.body)
     scope = dict(np=np, PlasmaParams=PlasmaParams, BeamParams=BeamParams,
                  HotJassModel=HotJassModel, _highlight_machine=lambda _: None,
-                 status=SimpleNamespace(object=""))
-    for key in ("DEVICE_PRESETS", "NBI_FRAC_KEYS", "NBI_FRAC_DEFAULTS", "NBI_SIZE_DEFAULTS",
+                 status=SimpleNamespace(object=""), machine_state={"selected": None, "custom_name": None})
+    for key in ("DEVICE_PRESETS", "NBI_FRAC_KEYS", "NBI_FRAC_DEFAULTS", "NBI_SIZE_DEFAULTS", "NBI_STRING_KEYS",
                 "FIELD_DEFAULTS", "SUM_GROUPS", "SUM_GROUP_DEFAULTS", "CONFINEMENT_MODES",
                 "CONFINEMENT_MODE_MAP", "SHINE_THROUGH_MODELS", "SHINE_LABEL_TO_MODEL",
                 "ORBIT_MODELS", "ORBIT_MODEL_MAP", "CX_MODELS", "CX_MODEL_MAP",
                 "ROTATION_MODELS", "ROTATION_MODEL_MAP", "FAST_PRESSURE_PITCH2"):
         scope[key] = eval(compile(ast.Expression(nodes[key]), str(path), "eval"), scope)
     scope["_RAIL_TABLES"] = []
+    rows_by_table = {}
     for name_prefix in ("plasma", "nbi1", "nbi2", "ecrh", "icrh", "cx_manual", "rotation_manual"):
         data = {}
         for row in nodes[name_prefix.upper() + "_ROWS"].elts:
@@ -151,6 +152,7 @@ def web_model(path, name):
                 data[key] = default
         table = SimpleNamespace(value=RailFrame(data))
         scope[name_prefix + "_table"] = table
+        rows_by_table[name_prefix.upper() + "_ROWS"] = [(key, None, value, None) for key, value in data.items()]
         scope[name_prefix.upper() + "_KEYS"] = list(data)
         scope[name_prefix + "_baseline"] = data.copy()
         scope["_RAIL_TABLES"].append(table)
@@ -163,8 +165,16 @@ def web_model(path, name):
         scope[key] = SimpleNamespace(value=ast.literal_eval(initial))
     load_functions(tree.body, ("_parse_float", "_is_empty", "_empty_default", "_group_has_share",
                                "_raw_rail_values", "_apply_table_values", "apply_rail_values",
-                               "_select_machine", "_nbi_val", "_plasma_val", "_rail_text", "_build_model"),
+                               "_select_machine", "_nbi_val", "_plasma_val", "_rail_text", "_build_model",
+                               "rail_values"),
                    scope, path)
+    scope["NEW_MACHINE_CFG"] = eval(compile(ast.Expression(nodes["NEW_MACHINE_CFG"]), str(path), "eval"),
+                                    rows_by_table)
+    return scope
+
+
+def web_model(path, name):
+    scope = web_rail(path)
     scope["_select_machine"](name)
     model = scope["_build_model"]()
     if name in ("JET", "TCV") and (model.plasma.centrepost_radius != -1.0

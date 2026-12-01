@@ -34,6 +34,7 @@ from PIL import Image
 
 from hotjass import physics
 from hotjass_core import HotJassModel
+from hot_jass_config import SCAN_BOUNDS, convert_hot_jass_config, is_hot_jass_config
 
 matplotlib.use("TkAgg")
 
@@ -1171,7 +1172,7 @@ class HIJassApp(ctk.CTk):
         self._apply_ui_scale()
 
     # ------------------------------------------------------------- run/solve
-    def _apply_inputs(self, model, *, allow_unset=False) -> list[str]:
+    def _apply_inputs(self, model, *, allow_unset=False, inactive_fallbacks=None) -> list[str]:
         """Validate rail values and map them into a fresh solver model."""
         errors: list[str] = []
         plasma = model.plasma
@@ -1209,6 +1210,8 @@ class HIJassApp(ctk.CTk):
                             limits.append(f"{'<' if strict_high else '≤'} {high:g}")
                         bounds = "be " + " and ".join(limits)
                     errors.append(f"{label} must {bounds}")
+                elif inactive_fallbacks is not None:
+                    inactive_fallbacks.append(label)
                 return None
             return value
 
@@ -1358,6 +1361,8 @@ class HIJassApp(ctk.CTk):
                     beam.energy_fractions = tuple(share / 100.0 for share in shares)
                 elif active:
                     errors.append(f"{label} energy shares must sum to 100% within 0.01 percentage points")
+                elif inactive_fallbacks is not None:
+                    inactive_fallbacks.append(f"{label} energy shares")
         return errors
 
     # -------------------------------------------------------- edit indicators
@@ -3389,7 +3394,7 @@ class HIJassApp(ctk.CTk):
             "plasma.density_peaking": 1.0, "plasma.temp_peaking": 1.0,
             "plasma.temp_peaking_i": -1.0, "plasma.hydrogen_fraction": 0.0,
             "plasma.deuterium_fraction": 1.0, "plasma.tritium_fraction": 0.0,
-            "plasma.n_e_min": 1.0e19, "plasma.n_e_max": 1.5e20,
+            "plasma.n_e_min": SCAN_BOUNDS[0], "plasma.n_e_max": SCAN_BOUNDS[1],
             "plasma.q0": 1.0, "plasma.tauE_enhancement": 0.0, "plasma.delayed_loss_factor": 0.0,
             "models.cx_loss_fraction": 0.0, "models.cx_n0_over_ne": 0.0, "models.cx_n0_lcfs_over_ne": 0.0,
             "models.manual_v_phi_m_s": 0.0, "models.tau_phi_over_tauEi": 1.0, "models.f_alpha": 0.0,
@@ -3454,7 +3459,7 @@ class HIJassApp(ctk.CTk):
         if unknown:
             raise ValueError(f"{context} has unknown keys {', '.join(sorted(unknown))}")
 
-    def _decode_config(self, document):
+    def _decode_config(self, document, *, inactive_fallbacks=None):
         """Validate the complete document and stage rail values before applying it."""
         if not isinstance(document, dict) or document.get("type") != self.CONFIG_TYPE:
             raise ValueError("Expected a versioned HI-FNS machine configuration")
@@ -3520,7 +3525,8 @@ class HIJassApp(ctk.CTk):
             entries={key: SimpleNamespace(get=lambda value=value: value) for key, value in entries.items()})
         for key, (attr, _) in bindings.items():
             setattr(staged, attr, SimpleNamespace(get=lambda value=controls[key]: value))
-        errors = HIJassApp._apply_inputs(staged, HotJassModel(), allow_unset=True)
+        errors = HIJassApp._apply_inputs(staged, HotJassModel(), allow_unset=True,
+                                          inactive_fallbacks=inactive_fallbacks)
         if errors:
             raise ValueError(", ".join(errors))
         return entries, controls, name, preset
@@ -3554,16 +3560,74 @@ class HIJassApp(ctk.CTk):
             result[key] = value
         return result
 
+    @staticmethod
+    def _invalid_config_constant(value):
+        raise ValueError(f"Invalid JSON number {value}")
+
+    def _confirm_hot_jass_import(self, name, notes):
+        dialog = ctk.CTkToplevel(self)
+        dialog.withdraw()
+        dialog.title("Import HOT-JASS configuration")
+        dialog.transient(self)
+        dialog.minsize(480, 320)
+        dialog.columnconfigure(0, weight=1)
+        dialog.rowconfigure(1, weight=1)
+        ctk.CTkLabel(dialog, text=f"Load {name} into the input rail?", anchor="w", wraplength=600).grid(
+            row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
+        details = ctk.CTkTextbox(dialog, width=620, height=300, wrap="word")
+        details.grid(row=1, column=0, sticky="nsew", padx=16, pady=4)
+        details.insert("1.0", "\n\n".join(notes))
+        details.configure(state="disabled")
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.grid(row=2, column=0, sticky="e", padx=16, pady=(4, 12))
+
+        confirmed = False
+
+        def accept():
+            nonlocal confirmed
+            confirmed = True
+            dialog.destroy()
+
+        ctk.CTkButton(buttons, text="Cancel", width=90, command=dialog.destroy).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(buttons, text="Load config", width=110, command=accept).pack(side="left")
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.update_idletasks()
+        x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - dialog.winfo_reqheight()) // 2
+        dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        dialog.deiconify()
+        dialog.wait_visibility()
+        dialog.grab_set()
+        dialog.focus_set()
+        self.wait_window(dialog)
+        return confirmed
+
     def _load_config(self):
         path = filedialog.askopenfilename(title="Load machine inputs (JSON)", filetypes=[("JSON file", "*.json")])
         if not path:
             return
         try:
-            document = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=self._unique_config_object)
-            staged = self._decode_config(document)
+            document = json.loads(Path(path).read_text(encoding="utf-8"),
+                                  object_pairs_hook=self._unique_config_object,
+                                  parse_constant=self._invalid_config_constant)
+            notes = []
+            inactive_fallbacks = []
+            if is_hot_jass_config(document):
+                document, notes = convert_hot_jass_config(
+                    document, config_type=self.CONFIG_TYPE, schema_version=self.CONFIG_VERSION,
+                    units=self.CONFIG_UNITS, presets=self.PLASMA_PRESETS,
+                    control_codes={key: codes for key, (_, codes) in self._config_controls().items()},
+                )
+            staged = self._decode_config(document, inactive_fallbacks=inactive_fallbacks if notes else None)
         except (OSError, ValueError, OverflowError) as exc:
             self.status.configure(text=f"Config not loaded: {exc}", text_color="#c0504d", wraplength=340)
             return
+        if notes:
+            if inactive_fallbacks:
+                notes.append("HI-FNS keeps these out-of-range inactive entries on the rail and uses model "
+                             "defaults while they are inactive: " + ", ".join(inactive_fallbacks) + ".")
+            if not self._confirm_hot_jass_import(staged[2], notes):
+                return
         self._apply_config_inputs(*staged)
 
     # --------------------------------------------------------------- export
