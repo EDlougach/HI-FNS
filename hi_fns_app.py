@@ -36,7 +36,7 @@ from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass
 from nbi_out_export import export_nbi_out
-from fast_ion_moments import FastIonMomentSettings, calculate_fast_ion_moments
+from fast_ion_moments import FastIonMomentSettings, bin_fast_ion_spectrum, calculate_fast_ion_moments
 from particle_balance import ParticleBalanceSettings, calculate_particle_balance
 from scientific_results_export import export_scientific_result
 from scientific_results_view import ScientificResultsView
@@ -1082,7 +1082,7 @@ class HIJassApp(ctk.CTk):
         if cached is not None and cached[0] is snapshot and cached[1] == settings:
             return cached[2]
         moments = calculate_fast_ion_moments(
-            scientific if scientific is not None else self._scientific_result(snapshot), settings)
+            scientific if scientific is not None else self._scientific_result(snapshot), settings, retain_residence=True)
         if snapshot is self.last_result:
             self._fast_ion_cache = (snapshot, settings, moments)
         return moments
@@ -1644,7 +1644,8 @@ class HIJassApp(ctk.CTk):
         visible = self._current_visible_tab()
         for name in ("Deposition", "Power flow", "Profiles", "Fusion", "Scan", "Summary"):
             if name in self._built_tabs:
-                if name == "Profiles" and visible != "Profiles" and self.profile_view.get() == "Fast Ions":
+                if ((name == "Profiles" and visible != name and self.profile_view.get() == "Fast Ions")
+                        or (name == "Deposition" and visible != name and self.dep_view_var.get() == "Deposition")):
                     self._zoom_dirty_tabs.add(name)
                     continue
                 self._tab_renderers[name](result)
@@ -2472,37 +2473,35 @@ class HIJassApp(ctk.CTk):
         if plotted:
             ax.legend(fontsize=7, loc="upper right")
 
-        # (4) slowing-down distribution --------------------------------
         ax = fig.add_subplot(224)
-        te = op.Te_keV
-        vol = result.volume_m3
-        spectra_available = op.feasible and self._available(te) and te > 0.0
-        for index, (i, beam) in enumerate(components if spectra_available else ()):
-            stages = self._component_power_stages(op, beam, index)
-            if stages is None or stages[-1] <= 0.0:
-                continue
-            sp = beam.species.upper()
-            eb = beam.beam_energy_keV
-            p_use = stages[-1] * 1e6
-            tau_s = physics.thermalization_time(op.ne0_m3, te, eb, sp)
-            nb0_i = p_use * tau_s / (eb * 1e3 * physics.E_CHARGE * max(vol, 1e-9))
-            grid = np.linspace(1e-3, eb, 300)
-            fE = physics.slowing_down_distribution(te, nb0_i, eb, grid, sp)
-            mean_e = physics.average_fast_energy_keV(te, eb, sp)
-            line, = ax.plot(grid, fE, color=colors[i % len(colors)],
-                            label=fr"NBI-{i + 1} {sp} {eb:.0f} keV, $\langle E\rangle$={mean_e:.0f}, $\tau_s$={tau_s:.2g}s")
-            ax.axvline(eb, color=line.get_color(), linestyle=(0, (4, 3)), linewidth=1.0, alpha=0.8)
-        ax.set_xlabel("E [keV]")
-        ax.set_ylabel(r"$f(E)$ [$\mathrm{m}^{-3}\,\mathrm{keV}^{-1}$]")
-        ax.set_ylim(bottom=0.0)
-        spectra_title = ("Component spectra (pre-delayed-loss estimate)" if op.beam_tau_ratio_profiles
-                         else "Component slowing-down spectra (0-D estimate)")
-        ax.set_title(spectra_title, fontsize=10)
-        ax.grid(alpha=0.2)
-        if not spectra_available:
-            self._unavailable_plot(ax, "Slowing-down spectra")
-        elif ax.lines:
+        if op.feasible:
+            moments = self._fast_ions(result)
+            total = bin_fast_ion_spectrum(moments)
+            edges = total.grids["energy_edge"].coordinates[0].values
+            for part, (i, beam) in zip(moments.snapshot.beam_components, components):
+                if beam.power_MW <= 0.0:
+                    continue
+                spectrum = bin_fast_ion_spectrum(moments, scope="component", entity=part.id)
+                quantity = spectrum.quantities["population_per_keV"]
+                if quantity.values is not None:
+                    ax.stairs(np.asarray(quantity.values, dtype=float), edges, baseline=None,
+                              color=colors[i % len(colors)],
+                              linestyle={1: "-", 2: "--", 3: ":"}.get(part.energy_harmonic, "-"),
+                              label=f"NBI-{i + 1} {part.species} {beam.beam_energy_keV:g} keV")
+            quantity = total.quantities["population_per_keV"]
+            if quantity.values is not None:
+                ax.stairs(np.asarray(quantity.values, dtype=float), edges, baseline=None,
+                          color="black", linewidth=1.5, label="Total")
+            if quantity.availability != "available" and ax.patches:
+                ax.text(0.03, 0.97, "Incomplete spectrum", transform=ax.transAxes, va="top", fontsize=8)
+        if ax.patches:
+            ax.set(xlabel="Energy [keV]", ylabel="Particles / keV", ylim=(0, None))
+            survival = " · delayed survival" if moments.numerical.settings["delayed_time_samples"] else ""
+            ax.set_title(f"Volume-integrated residence spectrum{survival}", fontsize=9)
+            ax.grid(alpha=0.2)
             ax.legend(fontsize=7)
+        else:
+            self._unavailable_plot(ax, "Volume-integrated residence spectrum")
 
         fig.tight_layout()
         self.dep_canvas.draw_idle()
