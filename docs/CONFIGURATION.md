@@ -65,9 +65,24 @@ Omitted settings use deterministic HOT-JASS NEW MACHINE defaults. A partial HOT-
 - HI-FNS normalizes the H/D/T fractions for **Run** under its existing validation rules. HOT-JASS passes the entered values to the model. A rounded sum can change results.
 - HI-FNS applies its own active-field validation. An out-of-range inactive value may stay on the rail while the model uses its default. Reactivating that field requires a valid value. HOT-JASS also requires positive heating and blocks **Start** when a powered beam has tangent R greater than R₀ + a. HI-FNS preserves that aim for its missed-beam calculations, subject to the selected stopping model.
 
-**Save config** writes the native format. HOT-JASS export is outside the scope of this feature.
+## Exporting to HOT-JASS
 
-### Import regression tests
+In **Save config**, select **HOT-JASS JSON** in the file type list. **HI-FNS JSON** is the default each time. Choose a destination and review the conversion notes before pressing **Save config** in the confirmation. Open the exported file with **Read JSON** in HOT-JASS. The export captures the editable rail, including unsolved drafts and supported inactive values. Saving leaves the rail and any solved snapshot available as before and does not start a calculation.
+
+The file uses the flat HOT-JASS rail format and the units and model labels in the table above. It records the machine name and both beamlines. Blank table cells use the empty string. Web sliders require numeric values, so a blank slider uses the HI-FNS model default and the review lists that substitution. HOT-JASS interprets blank cells using its own defaults and **Start** checks. For example, an inactive beam with blank energy uses 80 keV on the web. If a resulting web default differs from the HI-FNS staged model, the review reports it.
+
+| Setting | Conversion or limitation |
+|---|---|
+| Density scan and preset provenance | HOT-JASS stores central density and machine name. Custom scan bounds and the separate `original_preset` identifier are omitted. A return import uses the generic HI-FNS scan bounds and can infer provenance from an exact preset name. HOT-JASS resolves exact `DANTE` and `SANTE` names to PONTE, even if they were custom in HI-FNS. |
+| Mixed stopping or disabled prompt orbit loss | HOT-JASS export is unavailable. The web has one shared stopping model and always enables prompt orbit losses. Use **HI-FNS JSON** to preserve either configuration. |
+| Alpha heating off | After explicit confirmation, HOT-JASS receives `f_alpha=0` with its alpha model enabled. This gave identical operating-point outputs in regression tests with nonzero D–T fusion. The switch and the stored inactive fraction are lost on the return trip. |
+| H/D/T composition | Complete fuel shares use the effective HI-FNS normalized values. The review shows any change from the editable shares. HOT-JASS uses the file values directly. HI-FNS can normalize again on return, with possible floating-point roundoff. Incomplete shares remain blank where unset and may receive web defaults. |
+| Web-only diagnostics | The export sets `taup_over_tauE=2` and `fast_ion_pressure="Isotropic"` so the result does not depend on previous web settings. These controls have no HI-FNS fields. |
+| Other inactive values and draft limits | Editable numbers are carried across where the web format supports them. The review identifies inactive values for which HI-FNS used a model fallback and any beam tangency beyond R₀ + a that blocks web **Start**. Other HOT-JASS input limits still apply. The web confinement enhancement slider cannot store an inactive value outside −0.5 to 1.5. |
+
+An export can preserve the operating-point solution while losing some information needed to reconstruct the HI-FNS rail. Use native JSON for lossless HI-FNS configuration backups.
+
+### JSON interoperability regression tests
 
 From the HI-FNS checkout, with its virtual environment initialized and Xvfb installed:
 
@@ -76,4 +91,4 @@ xvfb-run -a -s '-screen 0 1920x1080x24' .venv/bin/python -B -m benchmarks.hot_ja
   --hot-jass ../HOT-Jass_web
 ```
 
-The test uses the reference checkout’s rail writer, loader, and model builder. It compares all effective model parameters and complete operating points against a real Tk import. If present, it also tests the locally saved `DANTE_config.json`, `ITER_config.json`, `T15_config.json`, and `hot_jass_config.json` files. Use `--samples /path/to/examples` if these files are stored elsewhere.
+The tests use the reference checkout’s rail writer, loader, and model builder. They compare effective model parameters and complete operating points through the real Tk import and export paths, including HI-FNS → HOT-JASS → HI-FNS round trips. Use `--case import` or `--case export` to run a single direction. If present, it also tests the locally saved `DANTE_config.json`, `ITER_config.json`, `T15_config.json`, and `hot_jass_config.json` files. Use `--samples /path/to/examples` if these files are stored elsewhere.

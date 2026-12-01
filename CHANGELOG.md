@@ -2,6 +2,8 @@
 
 ## Unreleased — HI-FNS 0.2.0
 
+- Added HOT-JASS JSON as a Save config option with a conversion review. Native schema 1 remains the default. [Export details](docs/CONFIGURATION.md#exporting-to-hot-jass)
+
 - Added HOT-JASS input JSON import through Load config, with conversion review and schema 1 validation. [Import details](docs/CONFIGURATION.md)
 
 - Grouped shared controls under Models and added a common NBI stopping selector. Legacy mixed models remain usable and switching them to one model requires confirmation.

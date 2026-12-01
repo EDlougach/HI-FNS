@@ -1,6 +1,7 @@
-"""Exercise HOT-JASS JSON imports through the real Tk Load config handler."""
+"""Verify JSON exchange through the real Tk Load config and Save config handlers."""
 
 import argparse
+from copy import deepcopy
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 from benchmarks.preset_scan import Comparison, MACHINES, ROOT, web_rail
 from benchmarks.release_acceptance import Acceptance, gui, model_state, read_json
+from hot_jass_config import SCAN_BOUNDS
 
 
 SAVED_FILES = {
@@ -45,7 +47,7 @@ def file_json(work, name, data):
 
 
 def load(test, path, *, confirm=True):
-    with patch.object(test.app, "_confirm_hot_jass_import", return_value=confirm) as dialog:
+    with patch.object(test.app, "_confirm_hot_jass_config", return_value=confirm) as dialog:
         test.dialog(test.app._load_config, "askopenfilename", path)
     test.pump()
     return dialog
@@ -230,15 +232,224 @@ def run_cases(test, reference, samples):
           flush=True)
 
 
+def save_web(test, path, *, confirm=True):
+    app = test.app
+
+    def choose(**options):
+        assert options["typevariable"].get() == "HI-FNS JSON"
+        assert options["filetypes"] == [("HI-FNS JSON", "*.json"), ("HOT-JASS JSON", "*.json")]
+        options["typevariable"].set("HOT-JASS JSON")
+        return str(path)
+
+    before = app._input_state(), app.last_result, app._current_cache
+    with patch.object(gui.filedialog, "asksaveasfilename", side_effect=choose), \
+         patch.object(app, "_confirm_hot_jass_config", return_value=confirm) as dialog, \
+         patch.object(app, "_run") as run:
+        app._save_config()
+    test.pump()
+    assert not run.called and not app._running and app._input_state() == before[0]
+    assert app.last_result is before[1] and app._current_cache is before[2]
+    return dialog
+
+
+def export_round_trip(test, reference, label, *, fuel_normalized=False):
+    app = test.app
+    native = app._config_document()
+    desktop = test.effective()
+    path = test.work / "export.json"
+    path.unlink(missing_ok=True)
+    dialog = save_web(test, path)
+    assert dialog.call_count == 1 and dialog.call_args.kwargs == {"exporting": True}, app.status.cget("text")
+    notes = "\n".join(dialog.call_args.args[1])
+    assert "scan bounds omitted" in notes and "provenance omitted" in notes
+    assert "taup_over_tauE=2" in notes and "Isotropic" in notes
+    assert app._config_document() == native
+    web_data = read_json(path)
+    rail = fresh_web(reference)
+    assert web_data.keys() == rail["rail_values"]().keys()
+    assert web_data["device_name"] == native["machine_name"]
+    rail["apply_rail_values"](web_data)
+    web = rail["_build_model"]()
+    expected = deepcopy(native)
+    result = app.last_result
+    app._new_machine()
+    assert load(test, path).called and app.last_result is result and not app._running
+    reloaded = test.effective()
+
+    expected["inputs"]["plasma"].update(zip(("n_e_min", "n_e_max"), SCAN_BOUNDS))
+    if expected["machine_name"] not in app.PLASMA_PRESETS:
+        expected.pop("original_preset", None)
+    if not desktop.plasma.alpha_heating:
+        assert web_data["f_alpha"] == 0.0 and "zero self-heating" in notes
+        assert web.plasma.alpha_heating and web.plasma.f_alpha == 0.0
+        expected["inputs"]["models"]["f_alpha"] = 0.0
+        expected["controls"]["alpha_heating"] = True
+    if fuel_normalized:
+        assert "effective normalized fractions" in notes
+        for key in ("hydrogen_fraction", "deuterium_fraction", "tritium_fraction"):
+            expected["inputs"]["plasma"][key] = getattr(desktop.plasma, key)
+    assert app._config_document() == expected
+    plasma_state, beams_state = model_state(desktop)
+    plasma_state.update(zip(("n_e_min", "n_e_max"), SCAN_BOUNDS))
+    if not desktop.plasma.alpha_heating:
+        plasma_state.update(alpha_heating=True, f_alpha=0.0)
+    inputs = Comparison(0.0, 0.0)
+    inputs.compare((plasma_state, beams_state), model_state(web), "web")
+    inputs.compare((plasma_state, beams_state), model_state(reloaded), "reimport")
+    assert not inputs.failed, inputs.examples
+
+    primary = desktop.operating_point()
+    if not desktop.plasma.alpha_heating:
+        assert primary.pf_dt_w > 0.0
+        print(f"{label}: D–T fusion {primary.pf_dt_w:.6g} W with zero alpha feedback", flush=True)
+    outputs = Comparison(0.0, 0.0)
+    for variant, model in (("web", web), ("reimport", reloaded)):
+        outputs.compare(asdict(primary), asdict(model.operating_point()), variant)
+    assert primary.feasible and not outputs.failed, outputs.examples
+    print(f"{label}: all effective inputs matched apart from disclosed differences, "
+          f"both complete operating-point comparisons exact (max |Δ|={outputs.max_absolute:g})", flush=True)
+    return web_data
+
+
+def actual_save_dialog(test, format_index, path, *, action=None):
+    """Select the file type in the actual Linux Tk file dialog."""
+    app = test.app
+    file_dialog = ".__tk_filedialog"
+    details = []
+
+    def choose():
+        tk = app.tk
+        assert tk.call(file_dialog + ".contents.f2.menu", "cget", "-text").startswith("HI-FNS JSON")
+        tk.call(file_dialog + ".contents.f2.menu.m", "invoke", format_index)
+        entry = file_dialog + ".contents.f2.ent"
+        tk.call(entry, "delete", 0, "end")
+        tk.call(entry, "insert", 0, str(path))
+        tk.call(file_dialog + ".contents.f2.ok", "invoke")
+
+    def review():
+        popup = next(widget for widget in app.winfo_children() if isinstance(widget, gui.ctk.CTkToplevel))
+        details.append((popup.winfo_width(), popup.winfo_height()))
+        button = next(child for frame in popup.winfo_children() for child in frame.winfo_children()
+                      if isinstance(child, gui.ctk.CTkButton) and child.cget("text") == action)
+        button.invoke()
+
+    app.after(500, choose)
+    if action:
+        app.after(1000, review)
+    app._save_config()
+    test.pump()
+    if action:
+        assert details and details[0][0] < app.winfo_width() and details[0][1] < app.winfo_height(), details
+
+
+def run_export_cases(test, reference):
+    app, work = test.app, test.work
+    for name, _ in MACHINES:
+        with patch.object(app, "_run"):
+            app._apply_preset(name)
+        export_round_trip(test, reference, f"Export {name}")
+
+    native = read_json(ROOT / "docs/examples/dt-study.json")
+    native["controls"].update(beam0_shine_through="manual", cm_energy_correction=True, beam1_co_current=False,
+                              enable_beam_beam=True, rotation_model="momentum_balance")
+    native["inputs"]["beam0"].update(beam_width_m=0.035, beam_height_m=0.047,
+                                     manual_shine_through_fraction=0.08)
+    native["inputs"]["beam1"].update(species="T", power_MW=0.25, frac_full=75.0, frac_half=20.0, frac_third=5.0,
+                                      tangent_R_m=1.1, beam_width_m=0.02, beam_height_m=0.033,
+                                      vertical_angle_deg=-5.0, manual_shine_through_fraction=0.19)
+    native["inputs"]["models"].update(f_alpha=0.37, cx_n0_over_ne=0.0007, tau_phi_over_tauEi=1.25)
+    native["inputs"]["plasma"]["hydrogen_fraction"] = 0.125
+    native["inputs"]["plasma"]["tritium_fraction"] = 0.675
+    assert not load(test, file_json(work, "native-custom", native)).called
+    web = export_round_trip(test, reference, "Export signed inclined D/T beams and alpha off")
+    assert web["B0"] == -2 and web["Ip"] == -0.7 and web["nbi2_vertical_angle"] == -5
+    assert web["nbi1_manual_shine_frac"] == 0.08 and web["nbi2_manual_shine_frac"] == 0.19
+    assert web["cx_n0_over_ne"] == 0.0007
+
+    with patch.object(app, "_run"):
+        app._apply_preset("TCV")
+    app.machine_name_var.set("Rounded D/T study")
+    # Keep a custom name with built-in provenance to exercise its omission.
+    assert app._original_preset == "TCV"
+    test.edit({"plasma.deuterium_fraction": 0.25, "plasma.tritium_fraction": 0.25})
+    # The return trip preserves the name and normalized solver fractions.
+    # The web format does not preserve provenance when the name is custom.
+    export_round_trip(test, reference, "Export normalized D/T composition", fuel_normalized=True)
+
+    app._new_machine()
+    path = work / "draft-export.json"
+    test.edit({"models.cx_n0_over_ne": "", "beam1.beam_energy_keV": "", "plasma.tauE_enhancement": ""})
+    detail = "\n".join(save_web(test, path).call_args.args[1])
+    draft = read_json(path)
+    assert all(draft[key] == "" for key in ("R0", "B0", "tauE_e", "nbi1_tangent_r", "nbi2_energy"))
+    assert draft["tauE_enhancement"] == 0 and "numeric slider" in detail
+    assert "cx_n0_over_ne (HI-FNS 1e-05, HOT-JASS 0.0)" in detail
+    assert "nbi2_energy (HI-FNS 180.0, HOT-JASS 80.0)" in detail
+    rail = fresh_web(reference)
+    rail["apply_rail_values"](draft)
+    assert rail["rail_values"]()["R0"] == "" and rail["_build_model"]().beams[1].beam_energy_keV == 80
+    assert load(test, path).called and app._config_document()["inputs"]["plasma"]["major_radius"] is None
+
+    with patch.object(app, "_run"):
+        app._apply_preset("PONTE")
+    previous = app.last_result
+    app._run()
+    solved = test.solved(previous)
+    assert solved.ok
+    test.tab("Current")
+    before = app._input_state(), app._current_cache, app.status.cget("text")
+    test.dialog(app._save_config, "asksaveasfilename", "")
+    assert app._input_state() == before[0] and app._current_cache is before[1] and app.status.cget("text") == before[2]
+    forbidden = work / "unsaved.json"
+    assert save_web(test, forbidden, confirm=False).called and not forbidden.exists()
+    assert app.status.cget("text") == before[2]
+
+    app.shine_var_1.set("Manual")
+    assert not save_web(test, forbidden).called and not forbidden.exists()
+    assert "one stopping model" in app.status.cget("text")
+    app.shine_var_1.set(app.shine_var_0.get())
+    app.orbit_var.set(False)
+    assert not save_web(test, forbidden).called and not forbidden.exists()
+    assert "always enables prompt orbit losses" in app.status.cget("text")
+    app.orbit_var.set(True)
+    app.confinement_var.set("Fixed tauE (input)")
+    test.edit({"plasma.tauE_enhancement": 2})
+    assert not save_web(test, forbidden).called and not forbidden.exists()
+    assert "enhancement slider" in app.status.cget("text")
+    test.edit({"plasma.tauE_enhancement": 0, "plasma.toroidal_field": -2.0})
+    assert save_web(test, work / "missing" / "write.json").called
+    assert "Config not saved:" in app.status.cget("text")
+
+    for size, index, action in (("1360x880", 0, None), ("1360x880", 1, "Cancel"), ("1920x1080", 1, "Save config")):
+        app.geometry(size)
+        test.pump()
+        path = work / f"picker-{size}-{index}.json"
+        before = app._input_state()
+        actual_save_dialog(test, index, path, action=action)
+        assert app._input_state() == before and app.last_result is solved and not app._running
+        if action == "Cancel":
+            assert not path.exists()
+        elif index == 0:
+            assert read_json(path) == app._config_document()
+        else:
+            assert read_json(path)["B0"] == -2 and solved.model.plasma.bt_sign == 1
+    print("Tk: native default, HOT-JASS File type, review and cancellation, rejected exports and immutable result passed",
+          flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hot-jass", type=Path, default=ROOT.parent / "HOT-Jass_web")
     parser.add_argument("--samples", type=Path, help="Directory holding the four optional saved HOT-JASS examples")
+    parser.add_argument("--case", choices=("all", "import", "export"), default="all")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="hi-fns-hot-jass-import-") as folder:
         test = Acceptance(Path(folder), None)
         try:
-            run_cases(test, args.hot_jass, args.samples)
+            if args.case in ("all", "import"):
+                run_cases(test, args.hot_jass, args.samples)
+            if args.case in ("all", "export"):
+                run_export_cases(test, args.hot_jass)
         finally:
             test.app.destroy()
 

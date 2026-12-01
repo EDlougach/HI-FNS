@@ -1,4 +1,4 @@
-"""Convert HOT-JASS web rail JSON to the native HI-FNS input document."""
+"""Exchange HOT-JASS web rail JSON with native HI-FNS inputs."""
 
 import math
 
@@ -30,6 +30,12 @@ BEAM = {
     "manual_shine_frac": ("manual_shine_through_fraction", 0.0),
     "vertical_angle": ("vertical_angle_deg", 0.0),
 }
+APERTURE_FIELDS = {"width": "beam_width_m", "height": "beam_height_m"}
+FUEL_FIELDS = {"h_fraction": "hydrogen_fraction", "d_fraction": "deuterium_fraction",
+               "t_fraction": "tritium_fraction"}
+ENERGY_SHARES = ("frac_full", "frac_half", "frac_third")
+ICRH_SHARES = {"icrh_fe": "icrh_f_e", "icrh_fi": "icrh_f_i"}
+WEB_SLIDERS = {"tauE_enhancement", "delayed_loss_factor", "f_alpha"}
 BOOLEANS = {
     "equipartition": ("enable_equipartition", False), "profile_averaging": ("profile_averaging", True),
     "cm_energy_correction": ("cm_energy_correction", False), "enable_beam_beam": ("enable_beam_beam", False),
@@ -50,6 +56,16 @@ def is_hot_jass_config(document):
             and bool(document.keys() & {"R0", "a", "B0", "Ip", "ne0"})
             and (bool(document.keys() & {"device_name", "shine_through_model", "ecrh_power", "icrh_power"})
                  or any(key.startswith(("nbi1_", "nbi2_")) for key in document)))
+
+
+def _blank_share_defaults(values, fallbacks, total):
+    """Resolve empty HOT-JASS share cells from the original group."""
+    if not any(value is not None and value > 0.0 for value in values):
+        return fallbacks
+    if values.count(None) == 1:
+        remainder = max(total - sum(value for value in values if value is not None), 0.0)
+        return (remainder,) * len(values)
+    return (0.0,) * len(values)
 
 
 def convert_hot_jass_config(source, *, config_type, schema_version, units, control_codes, presets):
@@ -97,14 +113,9 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
         # whole group's blanks against the same original values.
         values = [read(key, (missing or {}).get(key) if key not in source else None) for key in keys]
         numbers = [None if value is None else numeric(key, value) for key, value in zip(keys, values)]
-        for key, value, fallback in zip(keys, numbers, fallbacks):
+        for key, value, fallback in zip(keys, numbers, _blank_share_defaults(numbers, fallbacks, total)):
             if value is None:
-                if not any(n is not None and n > 0.0 for n in numbers):
-                    defaults[key] = fallback
-                elif numbers.count(None) == 1:
-                    defaults[key] = max(total - sum(n for n in numbers if n is not None), 0.0)
-                else:
-                    defaults[key] = 0.0
+                defaults[key] = fallback
         return [defaults[key] if value is None else value for key, value in zip(keys, numbers)]
 
     original_name = read("device_name", "NEW MACHINE")
@@ -131,9 +142,9 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
         controls[target] = value
 
     plasma = field_values(PLASMA)
-    fuel = shares(("h_fraction", "d_fraction", "t_fraction"), (0.0, 1.0, 0.0), 1.0,
+    fuel = shares(FUEL_FIELDS, (0.0, 1.0, 0.0), 1.0,
                   missing={"h_fraction": 0.0})
-    plasma.update(zip(("hydrogen_fraction", "deuterium_fraction", "tritium_fraction"), fuel))
+    plasma.update(zip(FUEL_FIELDS.values(), fuel))
     fuel_total = sum(fuel)
     if fuel_total > 0.0 and fuel_total != 1.0:
         notes.append(f"H/D/T sum is {fuel_total:.17g}. HI-FNS normalizes these fractions for Run. "
@@ -142,7 +153,7 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
     for key, mode in zip(("tauE_e", "tauE_i"), controls["confinement"]):
         plasma[key] = number(key, None, inactive_default=None if mode == "fixed" else "0.15 s")
     aux = field_values(AUX)
-    aux["icrh_f_e"], aux["icrh_f_i"] = shares(("icrh_fe", "icrh_fi"), (0.5, 0.5), 1.0)
+    aux.update(zip(ICRH_SHARES.values(), shares(ICRH_SHARES, (0.5, 0.5), 1.0)))
     inputs = {"plasma": plasma, "aux": aux, "models": {key: number(key, fallback) for key, fallback in MODELS.items()}}
 
     for index in (0, 1):
@@ -155,21 +166,21 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
         off = beam["power_MW"] == 0.0
         beam["beam_energy_keV"] = number(prefix + "energy", 80.0 if off else None)
         beam["tangent_R_m"] = number(prefix + "tangent_r", None, inactive_default="R0" if off else None)
-        keys = tuple(prefix + field for field in ("frac_full", "frac_half", "frac_third"))
+        keys = tuple(prefix + field for field in ENERGY_SHARES)
         mono = (100.0, 0.0, 0.0)
-        beam.update(zip(("frac_full", "frac_half", "frac_third"),
+        beam.update(zip(ENERGY_SHARES,
                         shares(keys, mono, 100.0, missing=dict(zip(keys, mono)))))
         diameter_key = prefix + "diameter"
         recognized.add(diameter_key)
         converted = []
-        for dim in ("width", "height"):
+        for dim, field in APERTURE_FIELDS.items():
             key = prefix + dim
             if diameter_key in source and key not in source:
-                beam[f"beam_{dim}_m"] = math.sqrt(2.0) * numeric(diameter_key, source[diameter_key])
+                beam[field] = math.sqrt(2.0) * numeric(diameter_key, source[diameter_key])
                 recognized.add(key)
                 converted.append(dim)
             else:
-                beam[f"beam_{dim}_m"] = number(key, 0.0)
+                beam[field] = number(key, 0.0)
         if converted:
             notes.append(f"{diameter_key} converted to aperture {' and '.join(converted)} using √2 × diameter.")
         elif diameter_key in source:
@@ -205,3 +216,116 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
     if name in presets and (original_name == name or original_name in ("DANTE", "SANTE")):
         document["original_preset"] = name
     return document, notes
+
+
+def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
+    """Translate validated schema-1 rail values with the staged HI-FNS defaults."""
+    inputs, controls = source["inputs"], source["controls"]
+    if controls["beam0_shine_through"] != controls["beam1_shine_through"]:
+        raise ValueError("HOT-JASS supports one stopping model for both beams. Save Mixed (legacy) in HI-FNS JSON.")
+    if not controls["enable_orbit_loss"]:
+        raise ValueError("HOT-JASS always enables prompt orbit losses. Save this configuration in HI-FNS JSON.")
+
+    plasma = inputs["plasma"]
+    notes = [
+        f"Density scan bounds omitted (min {plasma['n_e_min']!r}, max {plasma['n_e_max']!r} m⁻³). "
+        "HOT-JASS stores the central density only.",
+        f"Preset provenance omitted ({source.get('original_preset') or 'none'}). HOT-JASS recognizes presets by name.",
+        "Web-only diagnostics use taup_over_tauE=2 and fast_ion_pressure=Isotropic. "
+        "HI-FNS has no corresponding rail settings.",
+    ]
+    name = source["machine_name"]
+    if name in ("DANTE", "SANTE"):
+        notes.append(f"HOT-JASS treats the name {name} as a PONTE alias.")
+    elif source.get("original_preset") != name and name in ("PONTE", "ITER", "JET", "ST40", "T-15MD", "TCV", "MAST-U", "NSTX-U"):
+        notes.append(f"HOT-JASS recognizes {name} as a preset, including for custom inputs using that name.")
+
+    web = {"device_name": name, "taup_over_tauE": 2.0, "fast_ion_pressure": "Isotropic"}
+    for key, (field, _) in SELECTORS.items():
+        web[key] = labels[field]
+    for key, (field, _) in BOOLEANS.items():
+        web[key] = controls[field]
+
+    def write(key, raw, *, fallback=None, effective=None):
+        if raw is not None:
+            web[key] = raw
+        elif key in WEB_SLIDERS:
+            web[key] = effective
+            notes.append(f"{key} was blank. HOT-JASS needs a numeric slider value, so the file uses {effective:g}.")
+        else:
+            web[key] = ""
+            if fallback is not None and fallback != effective:
+                blank_differences.append(f"{key} (HI-FNS {effective!r}, HOT-JASS {fallback!r})")
+
+    def fields(mapping, values, params, prefix=""):
+        for key, (field, fallback) in mapping.items():
+            write(prefix + key, values[field], fallback=fallback, effective=getattr(params, field, None))
+
+    def shares(keys, values, effective, defaults, total):
+        fallbacks = _blank_share_defaults(values, defaults, total)
+        web_values = [fallback if raw is None else raw for raw, fallback in zip(values, fallbacks)]
+        if None in values and web_values != effective:
+            blank_differences.append(f"{'/'.join(keys)} (HI-FNS {effective!r}, HOT-JASS {web_values!r})")
+        for key, raw in zip(keys, values):
+            write(key, raw)
+
+    blank_differences = []
+    fields(PLASMA, plasma, model.plasma)
+    fields(AUX, inputs["aux"], model.plasma)
+    fields({key: (key, fallback) for key, fallback in MODELS.items()
+            if key != "f_alpha" or controls["alpha_heating"]}, inputs["models"], model.plasma)
+    for key in ("tauE_e", "tauE_i"):
+        write(key, plasma[key])
+    shares(ICRH_SHARES, [inputs["aux"][field] for field in ICRH_SHARES.values()],
+           [getattr(model.plasma, field) for field in ICRH_SHARES.values()], (0.5, 0.5), 1.0)
+
+    raw_fuel = [plasma[field] for field in FUEL_FIELDS.values()]
+    effective_fuel = [getattr(model.plasma, field) for field in FUEL_FIELDS.values()]
+    if None not in raw_fuel:
+        web.update(zip(FUEL_FIELDS, effective_fuel))
+        if raw_fuel != effective_fuel:
+            notes.append(f"H/D/T exported using the HI-FNS effective normalized fractions {effective_fuel!r} "
+                         f"from rail values {raw_fuel!r}. HOT-JASS uses the file fractions as entered.")
+    else:
+        shares(FUEL_FIELDS, raw_fuel, effective_fuel, (0.0, 1.0, 0.0), 1.0)
+        notes.append("H/D/T is incomplete in HI-FNS. HOT-JASS can fill its blank share fields from group defaults.")
+
+    if not controls["alpha_heating"]:
+        web["f_alpha"] = 0.0
+        notes.append("Alpha heating is off in HI-FNS. HOT-JASS keeps its alpha model enabled with f_alpha=0, "
+                     f"which gives zero self-heating. The HI-FNS switch and stored fraction "
+                     f"{inputs['models']['f_alpha']!r} cannot be restored from this file.")
+
+    for index, params in enumerate(model.beams):
+        group = inputs[f"beam{index}"]
+        prefix = f"nbi{index + 1}_"
+        fields(BEAM, group, params, prefix)
+        fields({key: (field, 0.0) for key, field in APERTURE_FIELDS.items()}, group, params, prefix)
+        write(prefix + "species", group["species"], fallback="D", effective=params.species)
+        write(prefix + "energy", group["beam_energy_keV"],
+              fallback=80.0 if params.power_MW == 0 else None, effective=params.beam_energy_keV)
+        write(prefix + "tangent_r", group["tangent_R_m"])
+        shares(tuple(prefix + key for key in ENERGY_SHARES), [group[key] for key in ENERGY_SHARES],
+               [fraction * 100.0 for fraction in params.energy_fractions], (100.0, 0.0, 0.0), 100.0)
+
+    if web["tauE_enhancement"] < -0.5 or web["tauE_enhancement"] > 1.5:
+        raise ValueError("HOT-JASS confinement enhancement slider requires a value from −0.5 to 1.5. "
+                         "Save the stored value in HI-FNS JSON.")
+
+    if inactive_fallbacks:
+        notes.append("HOT-JASS reads these inactive values as entered. HI-FNS uses a model fallback for them: "
+                     + ", ".join(inactive_fallbacks) + ".")
+    if blank_differences:
+        notes.append("Different effective defaults for blank entries: " + ", ".join(blank_differences) + ".")
+    if "" in web.values():
+        notes.append("Unset rail cells are saved as empty strings. HOT-JASS fills defaults where available, "
+                     "and requires other blank fields before Start.")
+    if not any(power > 0 for power in (model.plasma.p_ecrh_MW, model.plasma.p_icrh_MW,
+                                        *(beam.power_MW for beam in model.beams))):
+        notes.append("All heating sources are off. HOT-JASS requires positive heating before Start.")
+    if plasma["major_radius"] is not None and plasma["minor_radius"] is not None:
+        edge = plasma["major_radius"] + plasma["minor_radius"]
+        for index, beam in enumerate(model.beams, 1):
+            if beam.power_MW > 0 and beam.tangent_R_m > edge:
+                notes.append(f"HOT-JASS blocks Start for NBI-{index} with a tangency radius beyond R0 + a.")
+    return web, notes

@@ -45,6 +45,6 @@ Dimmed entries retain their values when a selected model or zero source power ma
 
 ## Save inputs and results
 
-- **Save config** stores the editable rail as a version 1 input-only JSON file, including inactive values and draft blanks. **Load config** also recognizes HOT-JASS **Save JSON** files and shows conversion notes for confirmation. Both formats await **Run**. [Configuration and import details](CONFIGURATION.md)
+- **Save config** defaults to **HI-FNS JSON**, an input-only version 1 file that preserves inactive values and draft blanks. Select **HOT-JASS JSON** in the file type list to export editable inputs for the web app. Review any conversion differences before saving. **Load config** also recognizes HOT-JASS **Save JSON** files and shows conversion notes for confirmation. Both formats await **Run**. [Configuration exchange details](CONFIGURATION.md)
 - **Run record (JSON)** exports the last solved result and the model inputs used for it. **Load run record (JSON)...** restores those inputs and runs again. Keep the HI-FNS revision and installed library version with a record you intend to reproduce.
 - **Displayed results are from an earlier input configuration** means the results and exports still refer to the earlier solve. Press **Run** to compute the edited or loaded inputs. [Configuration format and examples](CONFIGURATION.md)

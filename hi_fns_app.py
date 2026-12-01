@@ -34,7 +34,8 @@ from PIL import Image
 
 from hotjass import physics
 from hotjass_core import HotJassModel
-from hot_jass_config import SCAN_BOUNDS, convert_hot_jass_config, is_hot_jass_config
+from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
+                             export_hot_jass_config, is_hot_jass_config)
 
 matplotlib.use("TkAgg")
 
@@ -3459,7 +3460,7 @@ class HIJassApp(ctk.CTk):
         if unknown:
             raise ValueError(f"{context} has unknown keys {', '.join(sorted(unknown))}")
 
-    def _decode_config(self, document, *, inactive_fallbacks=None):
+    def _decode_config(self, document, *, inactive_fallbacks=None, model=None):
         """Validate the complete document and stage rail values before applying it."""
         if not isinstance(document, dict) or document.get("type") != self.CONFIG_TYPE:
             raise ValueError("Expected a versioned HI-FNS machine configuration")
@@ -3525,8 +3526,8 @@ class HIJassApp(ctk.CTk):
             entries={key: SimpleNamespace(get=lambda value=value: value) for key, value in entries.items()})
         for key, (attr, _) in bindings.items():
             setattr(staged, attr, SimpleNamespace(get=lambda value=controls[key]: value))
-        errors = HIJassApp._apply_inputs(staged, HotJassModel(), allow_unset=True,
-                                          inactive_fallbacks=inactive_fallbacks)
+        staged_model = HotJassModel() if model is None else model
+        errors = HIJassApp._apply_inputs(staged, staged_model, allow_unset=True, inactive_fallbacks=inactive_fallbacks)
         if errors:
             raise ValueError(", ".join(errors))
         return entries, controls, name, preset
@@ -3534,19 +3535,29 @@ class HIJassApp(ctk.CTk):
     def _save_config(self):
         try:
             document = self._config_document()
-            self._decode_config(document)
+            model = HotJassModel()
+            inactive_fallbacks = []
+            _, labels, name, _ = self._decode_config(document, model=model, inactive_fallbacks=inactive_fallbacks)
         except (ValueError, OverflowError, KeyError) as exc:
             self.status.configure(text=f"Config not saved: {exc}", text_color="#c0504d", wraplength=340)
             return
+        native, compatible = "HI-FNS JSON", "HOT-JASS JSON"
+        selected = ctk.StringVar(master=self, value=native)
         path = filedialog.asksaveasfilename(
-            title="Save machine inputs (JSON)", defaultextension=".json",
-            filetypes=[("JSON file", "*.json")])
+            parent=self, title="Save machine inputs (JSON)", defaultextension=".json",
+            filetypes=[(native, "*.json"), (compatible, "*.json")], typevariable=selected)
         if not path:
             return
         try:
+            if selected.get() == compatible:
+                document, notes = export_hot_jass_config(
+                    document, labels=labels, model=model, inactive_fallbacks=inactive_fallbacks,
+                )
+                if not self._confirm_hot_jass_config(name, notes, exporting=True):
+                    return
             Path(path).write_text(json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
                                   encoding="utf-8")
-        except OSError as exc:
+        except (OSError, ValueError, OverflowError) as exc:
             self.status.configure(text=f"Config not saved: {exc}", text_color="#c0504d", wraplength=340)
             return
         self.status.configure(text=f"Saved inputs to {Path(path).name}", text_color="gray", wraplength=340)
@@ -3564,15 +3575,16 @@ class HIJassApp(ctk.CTk):
     def _invalid_config_constant(value):
         raise ValueError(f"Invalid JSON number {value}")
 
-    def _confirm_hot_jass_import(self, name, notes):
+    def _confirm_hot_jass_config(self, name, notes, *, exporting=False):
         dialog = ctk.CTkToplevel(self)
         dialog.withdraw()
-        dialog.title("Import HOT-JASS configuration")
+        dialog.title("Export HOT-JASS configuration" if exporting else "Import HOT-JASS configuration")
         dialog.transient(self)
         dialog.minsize(480, 320)
         dialog.columnconfigure(0, weight=1)
         dialog.rowconfigure(1, weight=1)
-        ctk.CTkLabel(dialog, text=f"Load {name} into the input rail?", anchor="w", wraplength=600).grid(
+        prompt = f"Save {name} as HOT-JASS JSON?" if exporting else f"Load {name} into the input rail?"
+        ctk.CTkLabel(dialog, text=prompt, anchor="w", wraplength=600).grid(
             row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
         details = ctk.CTkTextbox(dialog, width=620, height=300, wrap="word")
         details.grid(row=1, column=0, sticky="nsew", padx=16, pady=4)
@@ -3589,7 +3601,8 @@ class HIJassApp(ctk.CTk):
             dialog.destroy()
 
         ctk.CTkButton(buttons, text="Cancel", width=90, command=dialog.destroy).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(buttons, text="Load config", width=110, command=accept).pack(side="left")
+        action = "Save config" if exporting else "Load config"
+        ctk.CTkButton(buttons, text=action, width=110, command=accept).pack(side="left")
         dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.update_idletasks()
         x = self.winfo_rootx() + (self.winfo_width() - dialog.winfo_reqwidth()) // 2
@@ -3626,7 +3639,7 @@ class HIJassApp(ctk.CTk):
             if inactive_fallbacks:
                 notes.append("HI-FNS keeps these out-of-range inactive entries on the rail and uses model "
                              "defaults while they are inactive: " + ", ".join(inactive_fallbacks) + ".")
-            if not self._confirm_hot_jass_import(staged[2], notes):
+            if not self._confirm_hot_jass_config(staged[2], notes):
                 return
         self._apply_config_inputs(*staged)
 
