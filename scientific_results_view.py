@@ -6,6 +6,7 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
+from nbi_out_export import NBIOutOptions, PRESSURE_MODELS
 from scientific_results import Quantity
 
 
@@ -67,8 +68,9 @@ class ScientificResultsView(ctk.CTkFrame):
         self.copy_button = ctk.CTkButton(toolbar, text="Copy table", width=98, command=self.copy_table)
         self.copy_button.pack(side="right")
         self.export_buttons = {}
-        for format_, label in (("csv", "Export CSV"), ("json", "Export JSON")):
-            button = ctk.CTkButton(toolbar, text=label, width=98, state="disabled",
+        for format_, label, width in (("csv", "Export CSV", 98), ("json", "Export JSON", 98),
+                                      ("nbi_out", "Export NBI_OUT", 120)):
+            button = ctk.CTkButton(toolbar, text=label, width=width, state="disabled",
                                    command=lambda kind=format_: export(kind))
             button.pack(side="right", padx=(0, 5))
             self.export_buttons[format_] = button
@@ -104,6 +106,60 @@ class ScientificResultsView(ctk.CTkFrame):
         self.detail = ctk.CTkTextbox(self, height=96, wrap="word")
         self.detail.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         self._show_table()
+
+    def ask_nbi_out_options(self, device):
+        parent = self.winfo_toplevel()
+        dialog = ctk.CTkToplevel(parent)
+        dialog.withdraw()
+        dialog.title("Export NBI_OUT v1")
+        dialog.transient(parent)
+        dialog.resizable(False, False)
+        defaults = NBIOutOptions()
+        grid_points = ctk.CTkEntry(dialog, width=90)
+        grid_points.insert(0, str(defaults.na1))
+        pressure = ctk.CTkOptionMenu(dialog, values=list(PRESSURE_MODELS), width=208)
+        pressure.set(defaults.pressure)
+        ctk.CTkLabel(dialog, text=f"Solved case · {device or 'Operating point'}", anchor="w").grid(
+            row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(10, 4))
+        for row, (label, control) in enumerate((
+            ("Grid points NA1 (5–1000)", grid_points), ("Fast-ion pressure", pressure),
+        ), start=1):
+            ctk.CTkLabel(dialog, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=4)
+            control.grid(row=row, column=1, sticky="w", padx=(0, 12), pady=4)
+        error = ctk.CTkLabel(dialog, text="", anchor="w")
+        error.grid(row=3, column=0, columnspan=2, sticky="ew", padx=12)
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.grid(row=4, column=0, columnspan=2, sticky="e", padx=12, pady=(4, 10))
+        options = None
+
+        def accept():
+            nonlocal options
+            try:
+                na1 = int(grid_points.get())
+            except ValueError:
+                error.configure(text="Grid points NA1 must be an integer from 5 to 1000.")
+                return
+            try:
+                options = NBIOutOptions(na1, pressure.get())
+            except ValueError as exc:
+                error.configure(text=str(exc))
+                return
+            dialog.destroy()
+
+        ctk.CTkButton(buttons, text="Cancel", width=90, command=dialog.destroy).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(buttons, text="Continue", width=90, command=accept).pack(side="left")
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
+        dialog.bind("<Return>", lambda _: accept())
+        dialog.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - dialog.winfo_reqheight()) // 2
+        dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        dialog.deiconify()
+        dialog.wait_visibility()
+        dialog.grab_set()
+        grid_points.focus_set()
+        parent.wait_window(dialog)
+        return options
 
     def set_result(self, result):
         self.result = result

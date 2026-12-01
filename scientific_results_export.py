@@ -2,6 +2,7 @@
 
 import csv
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 from io import TextIOWrapper
 from itertools import product
@@ -155,21 +156,28 @@ def _csv_archive(document, file):
         archive.writestr("manifest.json", json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n")
 
 
-def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False):
-    """Write JSON or a CSV ZIP atomically, retaining any existing file on failure."""
-    if format not in ("json", "csv"):
-        raise ValueError(f"Unknown scientific export format: {format}")
+@contextmanager
+def atomic_output(path):
+    """Replace the target only after a complete export is written."""
     path = Path(path)
-    document = scientific_document(result, stale=stale)
     temporary = None
     try:
         with NamedTemporaryFile(dir=path.parent, prefix=".hi-fns-export-", delete=False) as file:
             temporary = Path(file.name)
-            if format == "csv":
-                _csv_archive(document, file)
-            else:
-                file.write((json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+            yield file
         os.replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False):
+    """Write JSON or a CSV ZIP atomically, retaining any existing file on failure."""
+    if format not in ("json", "csv"):
+        raise ValueError(f"Unknown scientific export format: {format}")
+    document = scientific_document(result, stale=stale)
+    with atomic_output(path) as file:
+        if format == "csv":
+            _csv_archive(document, file)
+        else:
+            file.write((json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))

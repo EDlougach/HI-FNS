@@ -185,8 +185,15 @@ retain partial results for infeasible points and leave unavailable data
 explicit. Profiles retain their native sampling without interpolation.
 The integral of displayed bootstrap samples can differ from the authoritative
 scalar evaluated on the solver's finer quadrature grid. Scan profiles are
-limited to the data retained by the solver, and ASTRA-NBI and NBI_OUT exports
-remain deferred. Use **Run record (JSON)** to save a case for later reloading.
+limited to the data retained by the solver. Use **Run record (JSON)** to save
+a case for later reloading.
+
+**Export NBI_OUT** saves the HOT-JASS v1 compatibility file for the solved
+operating point. Choose the grid size and fast-ion pressure convention in the
+export dialog. Reconstructed quantities and placeholders follow the HOT-JASS
+writer and can differ from the native Results tables. See the [NBI_OUT format
+and limitations](USER_GUIDE.md#hot-jass-nbi_out-v1). ASTRA-NBI export remains
+deferred.
 
 ## Scan results
 

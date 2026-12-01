@@ -35,6 +35,7 @@ from PIL import Image
 from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass
+from nbi_out_export import export_nbi_out
 from scientific_results_export import export_scientific_result
 from scientific_results_view import ScientificResultsView
 from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
@@ -1039,14 +1040,36 @@ class HIJassApp(ctk.CTk):
         if cached is None or cached[1] is not self.scientific_view.result:
             return
         snapshot, scientific = cached
-        extension, label = (".json", "Scientific JSON") if format_ == "json" else (".zip", "Scientific CSV (ZIP)")
+        extension, label = {
+            "json": (".json", "Scientific JSON"),
+            "csv": (".zip", "Scientific CSV (ZIP)"),
+            "nbi_out": (".dat", "NBI_OUT v1"),
+        }[format_]
+        if format_ == "nbi_out":
+            current_cache = self._current_cache
+            options = self.scientific_view.ask_nbi_out_options(snapshot.device)
+            if options is None:
+                return
         path = filedialog.asksaveasfilename(parent=self, title=f"Export {label}", defaultextension=extension,
                                             filetypes=[(label, "*" + extension)])
         if not path:
             return
         stale = snapshot is not self.last_result or self._solved_input_state != self._input_state()
         try:
-            export_scientific_result(scientific, path, format=format_, stale=stale)
+            if format_ == "nbi_out":
+                if stale and not messagebox.askokcancel(
+                    "Export earlier solved result",
+                    "This is an earlier solved result. NBI_OUT v1 has no field "
+                    "for this notice. Export the earlier result?",
+                    icon="warning", parent=self,
+                ):
+                    return
+                if current_cache is None or current_cache[0] is not snapshot:
+                    raise ValueError("The cached current diagnostic belongs to a different solved result.")
+                export_nbi_out(snapshot.model, snapshot.op, scientific, path,
+                               current=current_cache[1], options=options)
+            else:
+                export_scientific_result(scientific, path, format=format_, stale=stale)
         except (OSError, ValueError, TypeError) as exc:
             self.scientific_view.feedback.configure(text="Export failed")
             messagebox.showerror("Scientific export failed", str(exc), parent=self)

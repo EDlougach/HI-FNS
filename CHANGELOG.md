@@ -2,6 +2,8 @@
 
 ## Unreleased — HI-FNS 0.2.0
 
+- Added **Export NBI_OUT** in Results with the HOT-JASS v1 grid, pressure conventions and fixed-width records. [Format and limitations](docs/USER_GUIDE.md#hot-jass-nbi_out-v1)
+
 - Added the **Results** tab with scalar, native-grid profile, beam and provenance tables. Scientific JSON and CSV ZIP exports preserve the solved snapshot, including scan data and reasons for unavailable values. [Scientific results and exports](docs/HI-FNS_User_Manual.md#scientific-results)
 
 - Added HOT-JASS JSON as a Save config option with a conversion review. Native schema 1 remains the default. [Export details](docs/CONFIGURATION.md#exporting-to-hot-jass)
@@ -25,11 +27,11 @@ First basic Linux source release of the verified application at revision `81aa8e
 
 ## Distribution preparation
 
-The next Linux source distribution needs `hi_fns_app.py`, `hot_jass_config.py`, `scientific_results.py`, `hotjass_results.py`, `scientific_results_view.py`, and `scientific_results_export.py`, alongside `run_hi_fns.sh` and `requirements.txt`. Add these modules to the next curated manifest. The v0.1.0 inventory documents that release.
+The next Linux source distribution needs `hi_fns_app.py`, `hot_jass_config.py`, `scientific_results.py`, `hotjass_results.py`, `scientific_results_view.py`, `scientific_results_export.py`, and `nbi_out_export.py`, alongside `run_hi_fns.sh` and `requirements.txt`. Add these modules to the next curated manifest. The v0.1.0 inventory documents that release.
 
 Use a Linux source release with the existing launcher for the first distribution. The curated distribution includes the license, source, requirements, current Markdown documentation and examples. The application uses its built-in feedback-bar icon. The launcher installs the shared library from its Git tag and resolves GUI dependencies from their declared minimum versions. The [verified environment](benchmarks/results/release-candidate.md) is a reference for a tested dependency lock if exact installation repeatability is needed.
 
-HI-FNS and the installed hotjass distribution include Apache 2.0 license texts. Preserve applicable license and attribution notices when redistributing source or bundled dependencies. Before making a curated binary or offline bundle, inventory direct and transitive dependencies and their bundled license files, including Tcl/Tk if shipped. Confirm redistribution permissions for the project logo and presentation or video assets separately. The repository has no tracked NOTICE or asset-specific attribution inventory. The source archive also contains historical presentation files, including office lock files. The curated archive omits historical files, third-party branding, and media pending confirmation of redistribution permissions. [HI-FNS license](LICENSE) · [Apache 2.0 terms](https://www.apache.org/licenses/LICENSE-2.0)
+HI-FNS and the installed hotjass distribution include Apache 2.0 license texts. Preserve applicable license and attribution notices when redistributing source or bundled dependencies. The NBI_OUT adapter retains the BSD 3-Clause notice from HOT-JASS. Before making a curated binary or offline bundle, inventory direct and transitive dependencies and their bundled license files, including Tcl/Tk if shipped. Confirm redistribution permissions for the project logo and presentation or video assets separately. The repository has no tracked NOTICE or asset-specific attribution inventory. The source archive also contains historical presentation files, including office lock files. The curated archive omits historical files, third-party branding, and media pending confirmation of redistribution permissions. [HI-FNS license](LICENSE) · [Apache 2.0 terms](https://www.apache.org/licenses/LICENSE-2.0)
 
 ## Release checklist
 

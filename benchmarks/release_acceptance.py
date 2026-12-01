@@ -715,6 +715,43 @@ def scientific_results(test):
             test.dialog(view.export_buttons[kind].invoke, "asksaveasfilename", path)
             test.pump()
 
+        def nbi_export(path, *, cancel=False, stale=False, confirm=True, check_invalid=False):
+            def choose_options():
+                dialog = next(child for child in app.winfo_children() if isinstance(child, gui.ctk.CTkToplevel))
+                try:
+                    children = dialog.winfo_children()
+                    points = next(child for child in children if isinstance(child, gui.ctk.CTkEntry))
+                    pressure = next(child for child in children if isinstance(child, gui.ctk.CTkOptionMenu))
+                    buttons = next(child for child in children if isinstance(child, gui.ctk.CTkFrame))
+                    actions = {button.cget("text"): button for button in buttons.winfo_children()}
+                    assert points.get() == "100" and pressure.get() == "Birth pitch + scattering"
+                    assert dialog.winfo_width() >= dialog.winfo_reqwidth()
+                    if cancel:
+                        actions["Cancel"].invoke()
+                        return
+                    if check_invalid:
+                        points.delete(0, "end")
+                        points.insert(0, "4")
+                        actions["Continue"].invoke()
+                        assert dialog.winfo_exists()
+                        assert any("integer from 5 to 1000" in child.cget("text") for child in children
+                                   if isinstance(child, gui.ctk.CTkLabel))
+                    points.delete(0, "end")
+                    points.insert(0, "17")
+                    pressure.set("Isotropic")
+                    actions["Continue"].invoke()
+                except BaseException:
+                    dialog.destroy()
+                    raise
+
+            app.after(120, choose_options)
+            with patch.object(gui.messagebox, "askokcancel", return_value=confirm) as review, \
+                 patch.object(gui.filedialog, "asksaveasfilename", return_value=str(path)) as chooser:
+                view.export_buttons["nbi_out"].invoke()
+                test.pump()
+            assert chooser.call_count == (0 if cancel else 1)
+            assert review.call_count == int(stale and bool(path) and not cancel)
+
         with patch.object(gui, "export_scientific_result", wraps=gui.export_scientific_result) as writer:
             export("json", "")
             export("csv", "")
@@ -722,6 +759,17 @@ def scientific_results(test):
             export("json", json_path)
             assert writer.call_args.args[0] is snapshot
         assert read_json(json_path)["export"]["inputs_stale"] is False
+        nbi_path = test.work / "nbi_out.dat"
+        with patch.object(gui, "export_nbi_out", wraps=gui.export_nbi_out) as nbi_writer:
+            nbi_export(nbi_path, cancel=True)
+            nbi_export("", check_invalid=True)
+            assert not nbi_writer.called and not nbi_path.exists()
+            nbi_export(nbi_path)
+            assert nbi_writer.call_args.args[:3] == (first.model, first.op, snapshot)
+            assert nbi_writer.call_args.kwargs["current"] is app._current_cache[1]
+        baseline_nbi = nbi_path.read_bytes()
+        assert baseline_nbi.startswith(b"# NBI_OUT v1\n")
+        assert b"NA1               17\n" in baseline_nbi
         for width, height in DIMENSIONS:
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
@@ -776,7 +824,20 @@ def scientific_results(test):
             assert manifest["result"]["effective_inputs"]["operating_density_m3"] == first.op.ne0_m3
             assert "component.delayed_survival" in manifest["result"]["quantities"]
             assert "fusion.total_power" in manifest["result"]["quantities"]
-            assert view.export_buttons["json"].winfo_ismapped() and view.export_buttons["csv"].winfo_ismapped()
+            assert all(button.winfo_ismapped() for button in view.export_buttons.values())
+            nbi_button = view.export_buttons["nbi_out"]
+            assert nbi_button.winfo_width() >= nbi_button.cget("width")
+            stale_nbi_path = test.work / f"earlier-{width}.dat"
+            nbi_export(stale_nbi_path, stale=True, confirm=False)
+            assert not stale_nbi_path.exists()
+            nbi_export(stale_nbi_path, stale=True)
+            assert stale_nbi_path.read_bytes() == baseline_nbi
+            with patch.object(gui.messagebox, "showerror") as error, \
+                 patch("scientific_results_export.os.replace", side_effect=OSError("test replacement failure")):
+                nbi_export(stale_nbi_path, stale=True)
+                assert error.call_count == 1 and "test replacement failure" in error.call_args.args[1]
+                assert stale_nbi_path.read_bytes() == baseline_nbi
+                assert view.result is snapshot and app.result_input_notice.winfo_ismapped()
             with patch.object(gui.messagebox, "showerror") as error:
                 export("json", test.work / "missing-dir" / "scientific.json")
                 assert error.call_count == 1 and "Scientific export failed" in error.call_args.args[0]
@@ -808,10 +869,13 @@ def scientific_results(test):
     assert partial["quantities"]["power.nbi_captured"]["values"] == second.op.P_capt_w
     assert partial["quantities"]["fusion.total_power"]["availability"] == "infeasible"
     assert partial["quantities"]["fusion.total_power"]["values"] is None
+    nbi_export(nbi_path)
+    assert b"STATUS            -3\n" in nbi_path.read_bytes()
     test.tab("Current")
     assert len(test.current_calls) == 2
     assert any("infeasible" in text.get_text().lower() for ax in app.current_fig.axes for text in ax.texts)
-    print("Results: four views, native grids, clipboard, stale and infeasible results, and shared caches passed "
+    print("Results: four views, native grids, clipboard, scientific and NBI_OUT exports, stale and "
+          "infeasible results, and shared caches passed "
           "at 1360 × 880 and 1920 × 1080", flush=True)
 
 

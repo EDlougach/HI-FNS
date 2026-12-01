@@ -57,3 +57,31 @@ In **Results**, choose **Export JSON** or **Export CSV**. Both export the comple
 - **CSV** writes a single ZIP with `manifest.json` and UTF-8 tables under `tables/`. Scalars, beamlines, components, profiles and multidimensional quantities are grouped by their ordered native dimensions and grid IDs. The manifest contains the original coordinates and integration weights and lists every table, quantity and shape. Each table uses zero-based `index_<dimension>` columns into the native grid. Read `value_json` as a JSON value to preserve precision, text, booleans and nulls. `sample_status` gives the effective sample state, and `mask_json` preserves the explicit per-sample flag. An unavailable whole quantity has one row with `row_kind=unavailable`. Grid locations and quantity normalization identify point samples and integrated values. No resampling occurs.
 
 Use scientific exports for analysis or sharing. **Load run record (JSON)...** uses the separate HI-FNS run-record format.
+
+### HOT-JASS NBI_OUT v1
+
+In **Results**, select **Export NBI_OUT** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.
+
+The file follows the HOT-JASS fixed-width layout with 15 scalars, one source record per physical beamline and 22 profile columns. The radial grid uses cell centres `ρ = (j − ½)/NA1` and writes `RHO = ρ a √κ` in metres for the prescribed elliptical geometry. The midpoint volume weights are `2 V ρ / NA1`. Source records contain injected power, shine-through, ionized power and losses in watts. Losses include prompt orbit, CX and delayed orbit losses. `TIME` and `NCALL` are zero.
+
+| Fields | Units and meaning |
+| --- | --- |
+| `PINJ`, `PSHINE`, `PION`, `PLOSS`, `PHEAT` | W. Injected, shine-through, ionized, lost and reconstructed electron-plus-ion heating power. |
+| `WFAST`, `IBM`, `TORQ`, `NRATE` | J, A, N m and s⁻¹, respectively. Integrated reconstructed fast-ion energy, cached beam-driven current, legacy torque relative to the plasma current and beam-target plus beam–beam neutron rate. |
+| `PEBM`, `PIBM`, `PBEAM` | W m⁻³. Reconstructed electron, ion and summed heating. |
+| `NIBM`, `PBLON`, `PBPER` | m⁻³ and Pa. Reconstructed fast-ion density and parallel and perpendicular fast-ion pressure. The energy density is `PBPER + PBLON/2`. |
+| `CUFI`, `CUBM`, `SCUBM` | A m⁻² for unshielded and shielded current relative to the plasma current. N m⁻³ for the reconstructed force density in the same frame. |
+| `SNEBM`, `SNIBM1–3` | m⁻³ s⁻¹. `SNEBM` is the confined birth source. `SNIBM1–3` are thermalizing H, D and T ion sources after delayed losses. ASTRA-NBI energy-component birth sources have a different meaning. |
+| `STNBDP`, `SDNBDP1`, `SDNBDP2`, `SDNBTP` | s⁻¹ per target ion. Reconstructed T-on-D, D-on-D proton branch, D-on-D neutron branch and D-on-T rates. |
+| `SNNBM`, `NNBM1–3` | Zero placeholders for bulk-ion CX sources (m⁻³ s⁻¹) and beam-neutral densities (m⁻³). |
+
+`STATUS=0` means the export passed the writer's power-closure check. `STATUS=1` retains the reference warning when the reconstructed residual exceeds 1% of `max(PION, 1 W)`. Coarse grids and deposition cutoffs can both contribute. `STATUS=-3` means the required profiles are absent, as in flat or infeasible cases. The file then contains zero profile values except for `RHO`, and `IBM` is zero, even when HI-FNS has a native flat-mode current diagnostic. Legacy non-finite numeric values retain their fixed-width text representation. For missing component fractions the writer uses the HOT-JASS fallbacks of full capture, zero prompt and delayed orbit loss, and the configured CX fraction. Missing electron and ion heating shares use 0.5 and the complement of the electron share, respectively.
+
+The reconstruction places heating and momentum at the birth radius and ignores the inclination projection in the legacy torque. It estimates fast-ion energy and pressure using a local slowing-down spectrum. The birth-pitch pressure model uses the mean birth pitch and an approximate pitch-scattering moment. The reconstructed heating, energy, current profile integrals and momentum can differ from the native scalar results. Use the scientific JSON or CSV ZIP for authoritative solver quantities and native grids. This export provides HOT-JASS file compatibility. ASTRA-NBI export remains deferred.
+
+To rerun the comparison against the actual HOT-JASS writer, set `HOT_JASS_REFERENCE` if the reference checkout is outside the sibling `HOT-Jass_web` directory.
+
+```bash
+.venv/bin/python -Bm unittest -v benchmarks.nbi_out_acceptance
+xvfb-run -a -s '-screen 0 1920x1080x24' .venv/bin/python -Bm benchmarks.release_acceptance --case scientific
+```
