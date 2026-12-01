@@ -66,6 +66,16 @@ In **Results → Particle Balance**, use **Species**, **Beamlines**, **Energy co
 
 Scientific JSON and CSV ZIP carry the optional versioned `extensions.particle_balance` block with solved settings and assumptions. In JSON, the block contains named quantities. In CSV ZIP, its quantities use the existing manifest and CSV layout under the `particle_balance` table scope. The native scientific schema and NBI_OUT v1 format are unchanged. Exports of stale results retain the saved diagnostic settings.
 
+### Fast Ions
+
+In **Results → Fast Ions**, select **Total**, **Beamlines**, **Components** or the corresponding native-grid profile tables. The Total table lists native and reconstructed density, mean energy, energy, pressure and beta. Difference rows compare the reconstructed and native values shown in the row details. Relative differences use the magnitude of the native reference and are unavailable when it is zero. Use **Copy table** for numbers and source metadata.
+
+In the input rail under **Fast-ion diagnostics**, choose **Birth pitch + scattering (approximate)** (default), **Isotropic**, or **Parallel only**. Press **Run** to adopt the setting for the next snapshot. Changing it marks earlier results stale. The setting affects diagnostic pressure only. **Profiles → Fast Ions** shows reconstructed density, population-weighted mean energy, energy density, and parallel, perpendicular and kinetic scalar pressure. Radial tables and plots use the solver's native nodes. Flat-mode radial shapes are estimates from deposited births in the uniform background.
+
+The reconstruction uses one surviving residence measure. Perpendicular pressure is one transverse component. The kinetic scalar is one third of the pressure trace. Reconstructed betas use the corresponding volume-average fast-ion pressure and the on-axis magnetic pressure. The parallel and perpendicular moments carry the chosen angular assumption, including the limits of mean birth pitch and scalar survival.
+
+Scientific JSON and CSV ZIP include the versioned `extensions.fast_ion_moments` block with solved settings, assumptions, grids, residuals and quantities. CSV uses the `fast_ion_moments` table scope. The native scientific quantities and the HOT-JASS NBI_OUT writer retain their separate definitions. [Configuration setting](CONFIGURATION.md#fast-ion-diagnostic-setting)
+
 ### HOT-JASS NBI_OUT v1
 
 In **Results**, select **Export NBI_OUT** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.

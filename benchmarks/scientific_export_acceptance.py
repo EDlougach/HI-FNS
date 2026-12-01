@@ -13,6 +13,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from benchmarks.scientific_results_acceptance import preset
+from fast_ion_moments import FastIonMomentSettings, calculate_fast_ion_moments
 from hotjass_results import from_hotjass
 from particle_balance import ParticleBalanceSettings, calculate_particle_balance
 from scientific_results import Quantity
@@ -166,6 +167,37 @@ class ScientificExportTests(unittest.TestCase):
                         self.assertEqual(meta[key]["unit"], expected["unit"])
         with self.assertRaisesRegex(ValueError, "same solved snapshot"):
             scientific_document(replace(result), particle_balance=balance)
+
+    def test_fast_ion_extension_keeps_grids_and_partial_samples(self):
+        science = self.result
+        fast = calculate_fast_ion_moments(science, FastIonMomentSettings("birth_pitch_scattering"))
+        particle = calculate_particle_balance(science)
+        plain = scientific_document(science, particle_balance=particle, stale=True)
+        data = scientific_document(science, fast_ions=fast, particle_balance=particle, stale=True)
+        ext = data["extensions"].pop("fast_ion_moments")
+        self.assertEqual(data, plain)
+        self.assertEqual(ext["version"], 1)
+        self.assertEqual(ext["grids"]["deposition_rho"]["coordinates"][0]["values"],
+                         list(science.grids["deposition_rho"].coordinates[0].values))
+        key = "reconstructed.component.profile.mean_energy"
+        q = ext["quantities"][key]
+        self.assertEqual(q["grid_ids"], ["component", "deposition_rho"])
+        self.assertEqual(q["availability"], "partial")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "moments.zip"
+            export_scientific_result(science, path, format="csv", stale=True, fast_ions=fast, particle_balance=particle)
+            with ZipFile(path) as archive:
+                manifest = strict_json(archive.read("manifest.json"))
+                self.assertEqual(manifest["extensions"]["fast_ion_moments"]["numerical"], ext["numerical"])
+                table = next(x for x in manifest["tables"] if x["scope"] == "fast_ion_moments" and key in x["quantity_ids"])
+                with TextIOWrapper(archive.open(table["file"]), encoding="utf-8") as file:
+                    rows = [row for row in csv.DictReader(file) if row["quantity_id"] == key]
+                for row in rows:
+                    j, r = int(row["index_component"]), int(row["index_deposition_rho"])
+                    self.assertEqual(json.loads(row["value_json"]), q["values"][j][r])
+                    self.assertEqual(row["sample_status"], q["sample_status"][j][r])
+        with self.assertRaisesRegex(ValueError, "same solved snapshot"):
+            scientific_document(replace(science), fast_ions=fast)
 
     def test_failed_write_preserves_existing_destination(self):
         with tempfile.TemporaryDirectory() as work:

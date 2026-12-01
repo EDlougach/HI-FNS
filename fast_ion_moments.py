@@ -317,7 +317,12 @@ def calculate_fast_ion_moments(
 
     component = {key: raw[key] for key in _BASE}
     total = {key: np.sum(value, axis=0) for key, value in component.items()}
-    for scope, base, dims in (("component", component, ("component",)), ("total", total, ())):
+    lines = tuple([j for j, beam in enumerate(result.beam_components) if beam.beamline_id == line.id]
+                  for line in result.beamlines)
+    beamline = {key: np.asarray([np.sum(value[indices], axis=0) for indices in lines]).reshape(len(lines), value.shape[-1])
+                if lines else np.empty((0, value.shape[-1])) for key, value in component.items()}
+    for scope, base, dims in (("component", component, ("component",)),
+                              ("beamline", beamline, ("beamline",)), ("total", total, ())):
         prefix = f"reconstructed.{scope}"
         radial = _with_pressure(base)
         if scope == "component":
@@ -342,13 +347,16 @@ def calculate_fast_ion_moments(
     magnetic_pressure = bt**2 / (2 * physics.MU0) if np.isfinite(bt) and bt != 0 else np.nan
     beta_pairs = (("native.beta_fast_reduced", "native.pressure_fast_reduced"),
                   *((f"reconstructed.total.beta_{axis}", f"reconstructed.total.pressure_{axis}")
-                    for axis in ("parallel", "perpendicular", "kinetic")))
+                    for axis in ("parallel", "perpendicular", "kinetic")),
+                  *((f"reconstructed.{scope}.beta_{axis}", f"reconstructed.{scope}.pressure_{axis}")
+                    for scope in ("beamline", "component") for axis in ("parallel", "perpendicular", "kinetic")))
     for name, pressure in beta_pairs:
         q = catalog.get(pressure)
         if q is not None:
             catalog[name] = _quantity(name, "1", _ratio(np.asarray(q.values, dtype=float), magnetic_pressure),
                                       f"{pressure} / (B0² / 2 μ0)", reason=q.reason or "Nonzero B0 is required.",
-                                      unavailable=q.availability if q.values is None else "not_applicable",
+                                      dims=q.dimensions, grids=q.grid_ids,
+                                      unavailable=q.availability if q.values is None else "not_computed" if np.isfinite(magnetic_pressure) else "not_applicable",
                                       provenance="derived")
     for name in ("density", "mean_energy", "stored_energy", "pressure_perpendicular", "pressure_kinetic",
                  "beta_perpendicular", "beta_kinetic"):

@@ -234,8 +234,11 @@ def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
         "Web-only diagnostics use taup_over_tauE=2 and fast_ion_pressure=Isotropic. "
         "These defaults preserve the existing HOT-JASS conversion.",
     ]
-    if "diagnostics" in source:
+    diagnostics = source.get("diagnostics", {})
+    if "particle_balance" in diagnostics:
         notes.append("HI-FNS particle balance settings omitted: use HI-FNS JSON to preserve them.")
+    if "fast_ion_moments" in diagnostics:
+        notes.append("HI-FNS reconstructed fast-ion angular setting omitted: use HI-FNS JSON to preserve it.")
     name = source["machine_name"]
     if name in ("DANTE", "SANTE"):
         notes.append(f"HOT-JASS treats the name {name} as a PONTE alias.")

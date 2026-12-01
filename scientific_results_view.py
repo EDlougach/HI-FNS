@@ -10,7 +10,9 @@ from nbi_out_export import NBIOutOptions, PRESSURE_MODELS
 from scientific_results import Quantity
 
 
-VIEWS = ("Scalars", "Profiles", "Beams", "Provenance", "Particle Balance")
+VIEWS = ("Scalars", "Profiles", "Beams", "Provenance", "Particle Balance", "Fast Ions")
+FAST_ION_SCOPES = {"Total": "total", "Beamlines": "beamline", "Components": "component",
+                   "Total profiles": "total", "Beamline profiles": "beamline", "Component profiles": "component"}
 ENTITY_AXES = ("beamline", "component", "species")
 CATEGORIES = {
     "geometry": "Geometry", "plasma": "Plasma", "fast_ion": "Fast ions",
@@ -51,10 +53,11 @@ def _properties(value, prefix):
 
 
 class ScientificResultsView(ctk.CTkFrame):
-    def __init__(self, parent, *, export, particle_balance):
+    def __init__(self, parent, *, export, particle_balance, fast_ions):
         super().__init__(parent, fg_color="transparent")
         self.result = None
         self.particle_balance = particle_balance
+        self.fast_ions = fast_ions
         self.rows = []
         self.details = []
         self.columns = ()
@@ -191,6 +194,8 @@ class ScientificResultsView(ctk.CTkFrame):
             self._menu(self.primary, ("All categories", *CATEGORIES.values()))
         elif view == "Beams":
             self._menu(self.primary, ("Beamlines", "Energy components", "Species"))
+        elif view == "Fast Ions":
+            self._menu(self.primary, (*FAST_ION_SCOPES, "Assumptions"))
         elif view == "Particle Balance":
             self._menu(self.primary, ("Species", "Beamlines", "Energy components", "Reactions", "Assumptions"))
         elif view == "Profiles":
@@ -230,7 +235,19 @@ class ScientificResultsView(ctk.CTkFrame):
             menu.pack_forget()
         self.particle_note.pack_forget()
         view = self.view.get()
-        if view == "Particle Balance":
+        if view == "Fast Ions":
+            group = self.primary.get()
+            scope = FAST_ION_SCOPES.get(group)
+            if scope in ("beamline", "component") and self._entities(scope):
+                self._menu(self.entity, self._entities(scope))
+            if group.endswith("profiles"):
+                prefix = f"reconstructed.{scope}.profile."
+                self.fast_ion_profiles = {_label(key[len(prefix):]): q for key, q in self.fast_ions().quantities.items()
+                                          if key.startswith(prefix)}
+                if scope == "total":
+                    self.fast_ion_profiles["native density"] = self.fast_ions().quantities["native.density_profile"]
+                self._menu(self.secondary, tuple(self.fast_ion_profiles), expand=True)
+        elif view == "Particle Balance":
             group = self.primary.get()
             options = {"Species": ("H", "D", "T"), "Beamlines": self._entities("beamline"),
                        "Energy components": self._entities("component"),
@@ -268,8 +285,9 @@ class ScientificResultsView(ctk.CTkFrame):
         )
         return tuple((key, _text(value)) for key, value in fields if value is not None and value != "")
 
-    def _profile(self):
-        q = self.profile_groups[self.primary.get()][self.secondary.get()]
+    def _profile(self, q=None):
+        if q is None:
+            q = self.profile_groups[self.primary.get()][self.secondary.get()]
         metadata = self._metadata(q)
         if q.values is None:
             return ("Quantity", "Value", "Unit", "Reason"), [(_label(q.id), "N/A", q.unit, q.reason)], [metadata]
@@ -340,6 +358,37 @@ class ScientificResultsView(ctk.CTkFrame):
                  quantities[key].availability.replace("_", " ")) for key in keys]
         return ("Quantity", "Value", "Unit", "Status"), rows, [self._metadata(quantities[key]) for key in keys]
 
+    def _fast_ion_table(self):
+        diagnostic = self.fast_ions()
+        group = self.primary.get()
+        if group == "Assumptions":
+            rows = [("Angular model", diagnostic.settings.angular_model), ("Quadrature", diagnostic.numerical.method)]
+            rows.extend(diagnostic.assumptions.items())
+            return ("Property", "Value"), rows, [(("Property", name), ("Value", value)) for name, value in rows]
+        scope = FAST_ION_SCOPES[group]
+        if scope != "total" and not self._entities(scope):
+            return ("Quantity", "Value", "Unit", "Status"), [], []
+        if group.endswith("profiles"):
+            return self._profile(self.fast_ion_profiles[self.secondary.get()])
+
+        prefixes = (("native.", "Native"), ("reconstructed.total.", "Reconstructed"),
+                    ("difference.", "Difference")) if scope == "total" else ((f"reconstructed.{scope}.", "Reconstructed"),)
+        rows, details = [], []
+        for prefix, label in prefixes:
+            for key, q in diagnostic.quantities.items():
+                if not key.startswith(prefix) or ".profile." in key or key.endswith("density_profile"):
+                    continue
+                value, status = q.values, q.availability
+                if scope != "total" and value is not None:
+                    index = self.entity.current()
+                    value = value[index]
+                    if q.sample_status is not None:
+                        status = q.sample_status[index]
+                field = key[len(prefix):].replace("_", " ").replace(".", " · ")
+                rows.append((f"{label} · {field}", _text(value), q.unit, status.replace("_", " ")))
+                details.append(self._metadata(q))
+        return ("Quantity", "Value", "Unit", "Status"), rows, details
+
     def _show_table(self):
         self.feedback.configure(text="")
         r = self.result
@@ -347,6 +396,8 @@ class ScientificResultsView(ctk.CTkFrame):
         columns, rows, details = ("Quantity", "Value", "Unit", "Status"), [], []
         if r is not None and view == "Profiles":
             columns, rows, details = self._profile()
+        elif r is not None and view == "Fast Ions":
+            columns, rows, details = self._fast_ion_table()
         elif r is not None and view == "Particle Balance":
             columns, rows, details = self._particle_table()
         elif r is not None and view == "Provenance":
@@ -428,11 +479,18 @@ class ScientificResultsView(ctk.CTkFrame):
         if self.view.get() == "Particle Balance":
             title.append(("Selection", self.primary.get() + (
                 f" · {self.entity.get()}" if self.primary.get() != "Assumptions" and self.entity.winfo_manager() else "")))
-        if self.view.get() == "Profiles":
+        fast_ions = self.view.get() == "Fast Ions"
+        if fast_ions:
+            title.append(("Selection", self.primary.get()))
+            if self.entity.winfo_manager():
+                title.append(("Beam", self.entity.get()))
+        if self.view.get() == "Profiles" or (fast_ions and self.primary.get().endswith("profiles")):
             title.extend(self.details[0])
         columns, rows = self.columns, self.rows
         if self.view.get() in ("Scalars", "Beams") or (
             self.view.get() == "Particle Balance" and self.primary.get() != "Assumptions"
+        ) or (
+            fast_ions and self.primary.get() in ("Total", "Beamlines", "Components")
         ):
             extra = ("Source", "Provenance", "Reason", "Reference frame", "Normalization", "Applicability",
                      "Applicability reason", "Model active")

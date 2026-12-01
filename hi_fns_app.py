@@ -36,6 +36,7 @@ from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass
 from nbi_out_export import export_nbi_out
+from fast_ion_moments import FastIonMomentSettings, calculate_fast_ion_moments
 from particle_balance import ParticleBalanceSettings, calculate_particle_balance
 from scientific_results_export import export_scientific_result
 from scientific_results_view import ScientificResultsView
@@ -44,6 +45,12 @@ from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
 
 matplotlib.use("TkAgg")
 
+FAST_ION_ANGLES = {
+    "Birth pitch + scattering (approximate)": "birth_pitch_scattering",
+    "Isotropic": "isotropic",
+    "Parallel only": "parallel_only",
+}
+FAST_ION_DEFAULTS = FastIonMomentSettings("birth_pitch_scattering")
 PARTICLE_DEFAULTS = ParticleBalanceSettings()
 PARTICLE_FIELDS = (
     ("Particle confinement multiplier", "confinement_multiplier", PARTICLE_DEFAULTS.confinement_multiplier),
@@ -212,6 +219,7 @@ class Result:
     mode: str = "Operating point"
     original_preset: str | None = None
     particle_settings: ParticleBalanceSettings = PARTICLE_DEFAULTS
+    fast_ion_settings: FastIonMomentSettings = FAST_ION_DEFAULTS
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -521,6 +529,7 @@ class HIJassApp(ctk.CTk):
         self._current_cache = None
         self._scientific_cache = None
         self._particle_cache = None
+        self._fast_ion_cache = None
         self._result_queue: queue.Queue[Result] = queue.Queue()
         self._running = False
         self._last_infeasible_key: str | None = None
@@ -812,6 +821,16 @@ class HIJassApp(ctk.CTk):
         self._add_entries(diagnostics.body, "diagnostics", PARTICLE_FIELDS)
         row += 1
 
+        fast_ions = CollapsibleSection(rail, "Fast-ion diagnostics", expanded=False)
+        fast_ions.grid(row=row, column=0, sticky="ew", pady=4)
+        self.fast_ion_angle = ctk.StringVar(value=self._fast_ion_label(
+            self._saved.get("_fast_ion_angular_model", FAST_ION_DEFAULTS.angular_model)))
+        ctk.CTkLabel(fast_ions.body, text="Pressure angular assumption", anchor="w").pack(fill="x", padx=8)
+        ctk.CTkOptionMenu(fast_ions.body, values=list(FAST_ION_ANGLES), variable=self.fast_ion_angle).pack(
+            fill="x", padx=8, pady=(0, 6))
+        self.fast_ion_angle.trace_add("write", lambda *_: self._update_dirty_hint())
+        row += 1
+
         # Second Run button at the foot of the input rail, so the user does not
         # have to scroll back up after changing a model. Kept in lock-step with
         # the top button by _configure_run_buttons().
@@ -1039,18 +1058,34 @@ class HIJassApp(ctk.CTk):
         self.scientific_view = ScientificResultsView(
             self.tv_op.tab("Results"), export=self._export_scientific,
             particle_balance=lambda: self._particle_balance(*self._scientific_cache),
+            fast_ions=lambda: self._fast_ions(self._scientific_cache[0]),
         )
         self.scientific_view.pack(fill="both", expand=True)
 
-    def _render_scientific(self, result):
+    def _scientific_result(self, result):
         if self._scientific_cache is None or self._scientific_cache[0] is not result:
             scientific = from_hotjass(result.model, result.op, current=self._current_drive(result),
                                       scan=result.scan, device=result.device,
                                       provenance={"application": "HI-FNS", "mode": result.mode,
                                                   "original_preset": result.original_preset})
             self._scientific_cache = (result, scientific)
-        if self.scientific_view.result is not self._scientific_cache[1]:
-            self.scientific_view.set_result(self._scientific_cache[1])
+        return self._scientific_cache[1]
+
+    def _render_scientific(self, result):
+        scientific = self._scientific_result(result)
+        if self.scientific_view.result is not scientific:
+            self.scientific_view.set_result(scientific)
+
+    def _fast_ions(self, snapshot, scientific=None):
+        cached = self._fast_ion_cache
+        settings = snapshot.fast_ion_settings
+        if cached is not None and cached[0] is snapshot and cached[1] == settings:
+            return cached[2]
+        moments = calculate_fast_ion_moments(
+            scientific if scientific is not None else self._scientific_result(snapshot), settings)
+        if snapshot is self.last_result:
+            self._fast_ion_cache = (snapshot, settings, moments)
+        return moments
 
     def _particle_balance(self, snapshot, scientific):
         settings = snapshot.particle_settings
@@ -1097,7 +1132,8 @@ class HIJassApp(ctk.CTk):
                                current=current_cache[1], options=options)
             else:
                 export_scientific_result(scientific, path, format=format_, stale=stale,
-                                         particle_balance=self._particle_balance(snapshot, scientific))
+                                         particle_balance=self._particle_balance(snapshot, scientific),
+                                         fast_ions=self._fast_ions(snapshot, scientific))
         except (OSError, ValueError, TypeError) as exc:
             self.scientific_view.feedback.configure(text="Export failed")
             messagebox.showerror("Scientific export failed", str(exc), parent=self)
@@ -1132,6 +1168,11 @@ class HIJassApp(ctk.CTk):
         holder.pack(fill="both", expand=True)
 
     def _build_profiles_tab(self):
+        tab = self.tv_op.tab("Profiles")
+        self.profile_view = ctk.CTkSegmentedButton(tab, values=["Plasma", "Fast Ions"],
+                                                  command=self._switch_profile_view)
+        self.profile_view.set("Plasma")
+        self.profile_view.pack(anchor="w", padx=4, pady=3)
         self.prof_fig, self.prof_canvas, holder = self._plot_area(
             self.tv_op.tab("Profiles"), figsize=(13.5, 6.2))
         self.prof_fig.set_layout_engine("constrained")
@@ -1517,12 +1558,13 @@ class HIJassApp(ctk.CTk):
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker,
-                         args=(model, self.active_device, self.mode, self._original_preset, particle_settings),
+                         args=(model, self.active_device, self.mode, self._original_preset, particle_settings,
+                               self._fast_ion_settings()),
                          daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
-    def _worker(self, model, device, mode, original_preset, particle_settings):
+    def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings):
         try:
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
@@ -1535,7 +1577,7 @@ class HIJassApp(ctk.CTk):
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
                 volume_m3=model.plasma_volume(), model=model, device=device, mode=mode,
-                original_preset=original_preset, particle_settings=particle_settings,
+                original_preset=original_preset, particle_settings=particle_settings, fast_ion_settings=fast_ion_settings,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1568,6 +1610,7 @@ class HIJassApp(ctk.CTk):
             self._current_cache = None
             self._scientific_cache = None
             self._particle_cache = None
+            self._fast_ion_cache = None
             if "Current" in self._built_tabs:
                 # Results may prepare the diagnostic before Current is shown.
                 self._zoom_dirty_tabs.add("Current")
@@ -1598,12 +1641,15 @@ class HIJassApp(ctk.CTk):
         if self._refresh_result_input_notice():
             self.status.configure(text="Inputs changed — press Run", text_color="#d98b00")
         self._render_dashboard(result)
+        visible = self._current_visible_tab()
         for name in ("Deposition", "Power flow", "Profiles", "Fusion", "Scan", "Summary"):
             if name in self._built_tabs:
+                if name == "Profiles" and visible != "Profiles" and self.profile_view.get() == "Fast Ions":
+                    self._zoom_dirty_tabs.add(name)
+                    continue
                 self._tab_renderers[name](result)
         self.assump_box.delete("1.0", "end")
         self.assump_box.insert("end", self._assess(result))
-        visible = self._current_visible_tab()
         if visible in ("Current", "Results") and visible in self._built_tabs:
             self._zoom_dirty_tabs.discard(visible)
             self._tab_renderers[visible](result)
@@ -2612,7 +2658,40 @@ class HIJassApp(ctk.CTk):
                            "where a DOI is certain. Please flag anything that looks wrong via "
                            "Send feedback.")).grid(row=row, column=0, sticky="w", padx=6, pady=(12, 4))
 
+    def _switch_profile_view(self, _selected):
+        if self.last_result is not None:
+            self._render_profiles(self.last_result)
+
+    def _render_fast_ion_profiles(self, result):
+        moments = self._fast_ions(result)
+        fig = self.prof_fig
+        fig.clear()
+        label = self._fast_ion_label(result.fast_ion_settings.angular_model)
+        fig.suptitle(f"Reconstructed fast-ion profiles · {label}", fontsize=11)
+        grid = moments.grids.get("deposition_rho")
+        for index, (key, title, unit, scale) in enumerate((
+            ("density", "Fast-ion density", "10¹⁹ m⁻³", 1e19),
+            ("mean_energy", "Population-weighted mean energy", "keV", 1),
+            ("energy_density", "Stored energy density", "kJ/m³", 1e3),
+            ("pressure_parallel", "Parallel pressure", "kPa", 1e3),
+            ("pressure_perpendicular", "Perpendicular pressure", "kPa", 1e3),
+            ("pressure_kinetic", "Kinetic scalar pressure", "kPa", 1e3),
+        ), start=1):
+            ax = fig.add_subplot(2, 3, index)
+            quantity = moments.quantities[f"reconstructed.total.profile.{key}"]
+            if grid is None or quantity.values is None:
+                self._unavailable_plot(ax, title)
+                continue
+            ax.plot(grid.coordinates[0].values, np.asarray(quantity.values, dtype=float) / scale,
+                    color="#3b6fb0")
+            ax.set(title=title, xlabel="ρ", ylabel=unit)
+            ax.grid(alpha=0.25)
+        self.prof_canvas.draw_idle()
+
     def _render_profiles(self, result: Result):
+        if self.profile_view.get() == "Fast Ions":
+            self._render_fast_ion_profiles(result)
+            return
         model = result.model
         op = result.op
         plasma = model.plasma
@@ -3424,6 +3503,7 @@ class HIJassApp(ctk.CTk):
         if "diagnostics.confinement_multiplier" in self.entries:
             for _, field, default in PARTICLE_FIELDS:
                 self._set_entry(f"diagnostics.{field}", default)
+            self.fast_ion_angle.set(self._fast_ion_label(FAST_ION_DEFAULTS.angular_model))
         self.active_device = name
         self._original_preset = name
         self._highlight_active_preset()
@@ -3463,7 +3543,8 @@ class HIJassApp(ctk.CTk):
 
     def _input_state(self):
         return (self._config_revision, self.active_device, self._rail_values(),
-                {key: getattr(self, attr).get() for key, (attr, _) in self._config_controls().items()})
+                {key: getattr(self, attr).get() for key, (attr, _) in self._config_controls().items()},
+                self.fast_ion_angle.get())
 
     def _on_machine_name(self, *_):
         self.active_device = self.machine_name_var.get().strip() or "NEW MACHINE"
@@ -3477,12 +3558,13 @@ class HIJassApp(ctk.CTk):
             self.result_input_notice.grid_forget()
         return stale
 
-    def _apply_config_inputs(self, entries, controls, name, preset):
+    def _apply_config_inputs(self, entries, controls, name, preset, fast_ion_settings=FAST_ION_DEFAULTS):
         self._config_revision += 1
         for key, value in entries.items():
             self._set_entry(key, value)
         for key, (attr, _) in self._config_controls().items():
             getattr(self, attr).set(controls[key])
+        self.fast_ion_angle.set(self._fast_ion_label(fast_ion_settings.angular_model))
         self.active_device = name
         self._original_preset = preset
         self._highlight_active_preset()
@@ -3535,10 +3617,10 @@ class HIJassApp(ctk.CTk):
 
     @classmethod
     def _decode_particle_settings(cls, document):
-        if "diagnostics" not in document:
+        block = document.get("diagnostics", {})
+        cls._require_config_keys(block, (), "diagnostics", optional=("particle_balance", "fast_ion_moments"))
+        if "particle_balance" not in block:
             return PARTICLE_DEFAULTS
-        block = document["diagnostics"]
-        cls._require_config_keys(block, ("particle_balance",), "diagnostics")
         values = block["particle_balance"]
         cls._require_config_keys(values, tuple(field for _, field, _ in PARTICLE_FIELDS),
                                  "diagnostics.particle_balance")
@@ -3547,10 +3629,29 @@ class HIJassApp(ctk.CTk):
         return ParticleBalanceSettings(**values)
 
     @staticmethod
-    def _particle_config(settings):
-        if settings == PARTICLE_DEFAULTS:
-            return {}
-        return {"diagnostics": {"particle_balance": dataclasses.asdict(settings)}}
+    def _fast_ion_label(code):
+        return next((label for label, key in FAST_ION_ANGLES.items() if key == code), next(iter(FAST_ION_ANGLES)))
+
+    def _fast_ion_settings(self):
+        return FastIonMomentSettings(FAST_ION_ANGLES[self.fast_ion_angle.get()])
+
+    @classmethod
+    def _decode_fast_ion_settings(cls, document):
+        settings = document.get("diagnostics", {}).get("fast_ion_moments", {})
+        cls._require_config_keys(settings, (), "diagnostics.fast_ion_moments", optional=("angular_model",))
+        code = settings.get("angular_model", FAST_ION_DEFAULTS.angular_model)
+        if not isinstance(code, str) or code not in FAST_ION_ANGLES.values():
+            raise ValueError(f"Unknown fast-ion angular model: {code!r}")
+        return FastIonMomentSettings(code)
+
+    @staticmethod
+    def _diagnostic_config(particle, fast_ions):
+        extensions = {}
+        if particle != PARTICLE_DEFAULTS:
+            extensions["particle_balance"] = dataclasses.asdict(particle)
+        if fast_ions != FAST_ION_DEFAULTS:
+            extensions["fast_ion_moments"] = {"angular_model": fast_ions.angular_model}
+        return {"diagnostics": extensions} if extensions else {}
 
     def _config_document(self):
         inputs = {}
@@ -3577,7 +3678,7 @@ class HIJassApp(ctk.CTk):
         document = {
             "type": self.CONFIG_TYPE, "schema_version": self.CONFIG_VERSION,
             "machine_name": self.active_device, "units": self.CONFIG_UNITS,
-            "inputs": inputs, "controls": controls, **self._particle_config(self._particle_settings()),
+            "inputs": inputs, "controls": controls, **self._diagnostic_config(self._particle_settings(), self._fast_ion_settings()),
         }
         if self._original_preset is not None:
             document["original_preset"] = self._original_preset
@@ -3667,14 +3768,14 @@ class HIJassApp(ctk.CTk):
             raise ValueError(", ".join(errors))
         entries.update({f"diagnostics.{key}": str(value) for key, value in
                         dataclasses.asdict(self._decode_particle_settings(document)).items()})
-        return entries, controls, name, preset
+        return entries, controls, name, preset, self._decode_fast_ion_settings(document)
 
     def _save_config(self):
         try:
             document = self._config_document()
             model = HotJassModel()
             inactive_fallbacks = []
-            _, labels, name, _ = self._decode_config(document, model=model, inactive_fallbacks=inactive_fallbacks)
+            _, labels, name, _, _ = self._decode_config(document, model=model, inactive_fallbacks=inactive_fallbacks)
         except (ValueError, OverflowError, KeyError) as exc:
             self.status.configure(text=f"Config not saved: {exc}", text_color="#c0504d", wraplength=340)
             return
@@ -3822,7 +3923,7 @@ class HIJassApp(ctk.CTk):
             ],  # Same row order as operating_point's per-component arrays.
             "operating_point": dataclasses.asdict(op),
             "summary": result.summary,
-            **self._particle_config(result.particle_settings),
+            **self._diagnostic_config(result.particle_settings, result.fast_ion_settings),
         }
         def json_values(value):
             if isinstance(value, dict):
@@ -3884,9 +3985,11 @@ class HIJassApp(ctk.CTk):
 
         try:
             particle_settings = self._decode_particle_settings(record)
+            fast_ion_settings = self._decode_fast_ion_settings(record)
         except (ValueError, OverflowError) as exc:
             self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
             return
+        self.fast_ion_angle.set(self._fast_ion_label(fast_ion_settings.angular_model))
         for key, value in dataclasses.asdict(particle_settings).items():
             self._set_entry(f"diagnostics.{key}", value)
 
@@ -3984,6 +4087,7 @@ class HIJassApp(ctk.CTk):
 
     def _save_settings(self):
         data = self._rail_values()
+        data["_fast_ion_angular_model"] = self._fast_ion_settings().angular_model
         data["_mode"] = self.mode_toggle.get()
         data["_ui_scale"] = UI_SCALES[self._ui_scale_idx]
         data["_confinement"] = self.confinement_var.get()

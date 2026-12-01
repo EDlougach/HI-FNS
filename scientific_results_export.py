@@ -70,7 +70,7 @@ def _record(value, path, non_finite):
     return value
 
 
-def scientific_document(result: ScientificResult, *, stale: bool = False, particle_balance=None):
+def scientific_document(result: ScientificResult, *, stale: bool = False, particle_balance=None, fast_ions=None):
     """Build the strict-JSON scientific document from one solved snapshot."""
     non_finite = []
     data = _record(result, ("result",), non_finite)
@@ -98,6 +98,17 @@ def scientific_document(result: ScientificResult, *, stale: bool = False, partic
         }
         document["extensions"] = {"particle_balance": _record(
             extension, ("extensions", "particle_balance"), non_finite)}
+    if fast_ions is not None:
+        if fast_ions.snapshot is not result:
+            raise ValueError("Fast-ion moments and scientific results must use the same solved snapshot.")
+        grid_ids = ("component", "beamline", "deposition_rho", "plasma_rho", "delayed_speed")
+        extension = {
+            "version": 1, "settings": fast_ions.settings, "assumptions": fast_ions.assumptions,
+            "numerical": fast_ions.numerical, "quantities": fast_ions.quantities,
+            "grids": {key: fast_ions.grids[key] for key in grid_ids if key in fast_ions.grids},
+        }
+        document.setdefault("extensions", {})["fast_ion_moments"] = _record(
+            extension, ("extensions", "fast_ion_moments"), non_finite)
     return document
 
 
@@ -146,9 +157,8 @@ def _csv_archive(document, file):
     catalogues = [("point", result["quantities"])]
     if result["scan"] is not None:
         catalogues.append(("scan", result["scan"]["quantities"]))
-    balance = document.get("extensions", {}).get("particle_balance")
-    if balance is not None:
-        catalogues.append(("particle_balance", balance["quantities"]))
+    for scope, extension in document.get("extensions", {}).items():
+        catalogues.append((scope, extension["quantities"]))
     groups = {}
     manifest_tables = []
     for scope, quantities in catalogues:
@@ -199,11 +209,11 @@ def atomic_output(path):
 
 
 def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False,
-                             particle_balance=None):
+                             particle_balance=None, fast_ions=None):
     """Write JSON or a CSV ZIP atomically, retaining any existing file on failure."""
     if format not in ("json", "csv"):
         raise ValueError(f"Unknown scientific export format: {format}")
-    document = scientific_document(result, stale=stale, particle_balance=particle_balance)
+    document = scientific_document(result, stale=stale, particle_balance=particle_balance, fast_ions=fast_ions)
     with atomic_output(path) as file:
         if format == "csv":
             _csv_archive(document, file)

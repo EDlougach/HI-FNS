@@ -192,6 +192,12 @@ scalar evaluated on the solver's finer quadrature grid. Scan profiles are
 limited to the data retained by the solver. Use **Run record (JSON)** to save
 a case for later reloading.
 
+**Fast Ions** provides native and reconstructed moments in Results, with
+component and beamline tables, native-grid profiles and the solved angular
+assumption. The Profiles tab has a Fast Ions plot view. Scientific exports
+include the reconstructed diagnostic in a separate extension. See the [Fast Ions
+guide](USER_GUIDE.md#fast-ions).
+
 **Export NBI_OUT** saves the HOT-JASS v1 compatibility file for the solved
 operating point. Choose the grid size and fast-ion pressure convention in the
 export dialog. Reconstructed quantities and placeholders follow the HOT-JASS

@@ -704,6 +704,18 @@ def scientific_results(test):
     test.edit({"diagnostics.confinement_multiplier": 0.001})
     assert app._run() is False and "between 0.01 and 1000" in app.status.cget("text")
     test.edit({"diagnostics.confinement_multiplier": 4.5})
+    assert app._fast_ion_settings() == gui.FAST_ION_DEFAULTS
+    app.fast_ion_angle.set("Parallel only")
+    fast_config = app._config_document()
+    assert fast_config["diagnostics"]["fast_ion_moments"] == {"angular_model": "parallel_only"}
+    fast_path = test.work / "fast-ions-config.json"
+    fast_path.write_text(json.dumps(fast_config))
+    test.dialog(app._load_config, "askopenfilename", saved)
+    assert app._fast_ion_settings() == gui.FAST_ION_DEFAULTS
+    test.dialog(app._load_config, "askopenfilename", fast_path)
+    assert app._fast_ion_settings().angular_model == "parallel_only"
+    app._save_settings()
+    assert read_json(test.settings)["_fast_ion_angular_model"] == "parallel_only"
     assert app._run()
     first = test.solved()
     assert first.op.feasible and app._scientific_cache is None and not test.current_calls
@@ -728,7 +740,8 @@ def scientific_results(test):
     with patch.object(gui.HotJassModel, "operating_point", side_effect=AssertionError("unexpected solve")), \
          patch.object(gui.HotJassModel, "density_scan", side_effect=AssertionError("unexpected scan")), \
          patch.object(gui, "from_hotjass", wraps=gui.from_hotjass) as adapt, \
-         patch.object(gui, "calculate_particle_balance", wraps=gui.calculate_particle_balance) as particle:
+         patch.object(gui, "calculate_particle_balance", wraps=gui.calculate_particle_balance) as particle, \
+         patch.object(gui, "calculate_fast_ion_moments", wraps=gui.calculate_fast_ion_moments) as fast:
         test.tab("Results")
         snapshot = view.result
         assert test.current_calls == [first.op] and adapt.call_count == 1
@@ -789,6 +802,11 @@ def scientific_results(test):
         data = read_json(json_path)["extensions"]["particle_balance"]
         assert data["settings"] == native["diagnostics"]["particle_balance"]
         assert data["quantities"]["species.D.external_demand"]["values"] == balance.species["D"]["external_demand"].values
+        moments = app._fast_ion_cache[2]
+        assert fast.call_count == 1 and moments.snapshot is snapshot
+        extension = read_json(json_path)["extensions"]["fast_ion_moments"]
+        assert extension["settings"]["angular_model"] == "parallel_only"
+        assert extension["quantities"]["reconstructed.total.pressure_perpendicular"]["values"] == 0
         nbi_path = test.work / "nbi_out.dat"
         with patch.object(gui, "export_nbi_out", wraps=gui.export_nbi_out) as nbi_writer:
             nbi_export(nbi_path, cancel=True)
@@ -803,6 +821,33 @@ def scientific_results(test):
         for width, height in DIMENSIONS:
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
+            switch("Fast Ions")
+            choose(view.primary, "Total")
+            assert "Native · stored energy" in copy() and "Reconstructed · stored energy" in copy()
+            choose(view.primary, "Beamlines")
+            choose(view.entity, "NBI-1 · D")
+            assert "NBI-1 · D" in copy()
+            choose(view.primary, "Component profiles")
+            choose(view.entity, "NBI-1 · D · E/3")
+            choose(view.secondary, "energy density")
+            assert len(view.rows) == len(first.op.deposition_rho)
+            assert float(view.rows[23][1]) == first.op.deposition_rho[23]
+            assert float(view.rows[23][2]) == moments.quantities[
+                "reconstructed.component.profile.energy_density"].values[1][23]
+            assert "NBI-1 · D · E/3" in copy()
+            assert view.table.winfo_height() > 200
+            assert view.view.winfo_x() + view.view.winfo_width() <= view.export_buttons["nbi_out"].winfo_x()
+            test.capture(f"fast-ion-tables-{width}")
+            test.tab("Profiles")
+            app.profile_view._buttons_dict["Fast Ions"].invoke()
+            test.pump()
+            assert len(app.prof_fig.axes) == 6 and all(ax.lines for ax in app.prof_fig.axes)
+            assert app.prof_fig._suptitle.get_text().endswith("Parallel only")
+            for ax in app.prof_fig.axes:
+                assert list(ax.lines[0].get_xdata()) == first.op.deposition_rho
+            test.capture(f"fast-ion-plots-{width}")
+            test.tab("Results")
+            assert app._fast_ion_cache[2] is moments and fast.call_count == 1
             switch("Particle Balance")
             choose(view.primary, "Species")
             choose(view.entity, "H")
@@ -863,6 +908,7 @@ def scientific_results(test):
             text = copy()
             assert "Result.schema" in text and "Grid.delayed_speed" in text and "Inputs.tokamak" in text
             test.edit({"diagnostics.gas_temperature_K": 330})
+            app.fast_ion_angle.set("Isotropic")
             test.pump()
             assert app.result_input_notice.winfo_ismapped()
             assert view.result is snapshot
@@ -872,6 +918,8 @@ def scientific_results(test):
             assert manifest["export"]["inputs_stale"]
             assert manifest["extensions"]["particle_balance"]["settings"]["gas_temperature_K"] == 310
             assert any(row["scope"] == "particle_balance" for row in manifest["tables"])
+            assert manifest["extensions"]["fast_ion_moments"]["settings"]["angular_model"] == "parallel_only"
+            assert any(row["scope"] == "fast_ion_moments" for row in manifest["tables"])
             assert manifest["result"]["effective_inputs"]["operating_density_m3"] == first.op.ne0_m3
             assert "component.delayed_survival" in manifest["result"]["quantities"]
             assert "fusion.total_power" in manifest["result"]["quantities"]
@@ -897,7 +945,7 @@ def scientific_results(test):
             test.tab("Current")
             test.tab("Results")
             assert app._scientific_cache[0] is app._current_cache[0] is first
-        assert test.current_calls == [first.op] and adapt.call_count == particle.call_count == 1
+        assert test.current_calls == [first.op] and adapt.call_count == particle.call_count == fast.call_count == 1
 
     # A new solve invalidates both caches, even if a hidden Current tab was built.
     test.tab("Dashboard")
@@ -920,6 +968,12 @@ def scientific_results(test):
     assert partial["quantities"]["power.nbi_captured"]["values"] == second.op.P_capt_w
     assert partial["quantities"]["fusion.total_power"]["availability"] == "infeasible"
     assert partial["quantities"]["fusion.total_power"]["values"] is None
+    switch("Fast Ions")
+    choose(view.primary, "Total profiles")
+    choose(view.secondary, "energy density")
+    assert view.rows[0][1] == "N/A" and view.rows[0][3]
+    assert app._fast_ion_cache[0] is second
+    assert second.fast_ion_settings == gui.FAST_ION_DEFAULTS
     switch("Particle Balance")
     choose(view.primary, "Species")
     choose(view.entity, "D")
@@ -932,7 +986,7 @@ def scientific_results(test):
     test.tab("Current")
     assert len(test.current_calls) == 2
     assert any("infeasible" in text.get_text().lower() for ax in app.current_fig.axes for text in ax.texts)
-    print("Results: five views, native grids, clipboard, scientific and NBI_OUT exports, stale and "
+    print("Results: six views including fast-ion native-grid tables and plots, native grids, clipboard, scientific and NBI_OUT exports, stale and "
           "infeasible results, and shared caches passed "
           "at 1360 × 880 and 1920 × 1080", flush=True)
 

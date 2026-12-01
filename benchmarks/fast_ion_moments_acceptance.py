@@ -118,6 +118,12 @@ class FastIonMomentTests(unittest.TestCase):
         self.assertAlmostEqual(sum(energy), scalar(out, "stored_energy"))
         self.assertAlmostEqual(sum(counts)/scalar(out, "population"), 1.0, places=14)
         self.assertAlmostEqual(sum(energy)/(KEV*sum(counts)), scalar(out, "mean_energy"))
+        line_counts = values(out, "reconstructed.beamline.population")
+        line_energy = values(out, "reconstructed.beamline.stored_energy")
+        for i, line in enumerate(out.snapshot.beamlines):
+            group = [j for j, beam in enumerate(out.snapshot.beam_components) if beam.beamline_id == line.id]
+            self.assertAlmostEqual(line_counts[i] / sum(counts[group]), 1.0, places=14)
+            self.assertAlmostEqual(line_energy[i], sum(energy[group]))
         reweight = np.dot(counts, component_means) * KEV - out.quantities["native.stored_energy"].values
         self.assertAlmostEqual(reweight, 922.06, delta=0.1)
         self.assertAlmostEqual(sum(energy), 7215.59, delta=0.1)

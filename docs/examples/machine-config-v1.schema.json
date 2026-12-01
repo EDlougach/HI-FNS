@@ -38,11 +38,17 @@
             "gas_temperature_K"
           ],
           "additionalProperties": false
+        },
+        "fast_ion_moments": {
+          "type": "object",
+          "properties": {
+            "angular_model": {
+              "enum": ["birth_pitch_scattering", "isotropic", "parallel_only"]
+            }
+          },
+          "additionalProperties": false
         }
       },
-      "required": [
-        "particle_balance"
-      ],
       "additionalProperties": false
     },
     "original_preset": {

@@ -107,3 +107,15 @@ Native schema 1 accepts the optional block below. Omission selects the defaults 
   }
 }
 ```
+
+## Fast-ion diagnostic setting
+
+Native schema 1 accepts an optional `diagnostics.fast_ion_moments` object alongside `diagnostics.particle_balance`. Its `angular_model` is one of `birth_pitch_scattering` (default), `isotropic` or `parallel_only`. Omission selects the default. Non-default values are saved in native machine configurations and solved run records. Older readers may reject the additional block. The HOT-JASS converter retains its existing pressure defaults and reports omitted custom HI-FNS settings.
+
+```json
+{
+  "diagnostics": {
+    "fast_ion_moments": {"angular_model": "isotropic"}
+  }
+}
+```
