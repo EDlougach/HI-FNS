@@ -149,6 +149,9 @@ Operating point mode shows these tabs:
 - **Profiles** -- density and temperature profiles, cross-section,
   slowing-down time, neutral profile for applicable CX models, and radial
   fusion power density.
+- **Current** -- signed beam-driven and bootstrap current, the inductive
+  remainder, and profiles for the prescribed current model.
+- **Results** -- scientific tables and full-snapshot exports.
 - **Fusion** -- breakdown of thermal, beam-target, and beam-beam D-T and D-D
   fusion power.
 - **Assumptions** -- active models, input-derived checks, warnings, and
@@ -158,6 +161,32 @@ Operating point mode shows these tabs:
 
 The plot-heavy tabs are built the first time they are opened. Therefore, a tab
 may take a moment to appear the first time; subsequent visits reuse it.
+
+### Scientific results
+
+Open **Results** after a run. **Scalars** groups quantities by physical category,
+**Profiles** displays numerical tables on the native grids, **Beams** selects a
+beamline, energy component or species, and **Provenance** shows solved inputs,
+models, grid definitions and numerical residuals. For delayed-loss survival,
+select a component and radius to inspect its local speed grid. Quantity details
+give units, reference frames, normalization, applicability and reasons for
+unavailable data. **Copy table** copies the selected table and its metadata.
+
+**Export JSON** saves the complete scientific snapshot with its independent
+schema version. **Export CSV** saves a ZIP with tables grouped by native grid
+and dimensions. Its `manifest.json` holds coordinates, integration weights,
+units and provenance. CSV sample indices are zero-based, and `value_json`
+preserves numerical precision. Both formats include available density-scan
+series and record whether the editable inputs have changed since the solve.
+See the [export field guide](USER_GUIDE.md#scientific-exports).
+
+The tab reuses the Current diagnostic and does not run the solver. Exports
+retain partial results for infeasible points and leave unavailable data
+explicit. Profiles retain their native sampling without interpolation.
+The integral of displayed bootstrap samples can differ from the authoritative
+scalar evaluated on the solver's finer quadrature grid. Scan profiles are
+limited to the data retained by the solver, and ASTRA-NBI and NBI_OUT exports
+remain deferred. Use **Run record (JSON)** to save a case for later reloading.
 
 ## Scan results
 

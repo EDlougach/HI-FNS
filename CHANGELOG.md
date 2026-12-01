@@ -2,6 +2,8 @@
 
 ## Unreleased — HI-FNS 0.2.0
 
+- Added the **Results** tab with scalar, native-grid profile, beam and provenance tables. Scientific JSON and CSV ZIP exports preserve the solved snapshot, including scan data and reasons for unavailable values. [Scientific results and exports](docs/HI-FNS_User_Manual.md#scientific-results)
+
 - Added HOT-JASS JSON as a Save config option with a conversion review. Native schema 1 remains the default. [Export details](docs/CONFIGURATION.md#exporting-to-hot-jass)
 
 - Added HOT-JASS input JSON import through Load config, with conversion review and schema 1 validation. [Import details](docs/CONFIGURATION.md)
@@ -22,6 +24,8 @@ First basic Linux source release of the verified application at revision `81aa8e
 - Permanent numerical benchmark and Tk regression suite. [Release verification](benchmarks/results/release-candidate.md)
 
 ## Distribution preparation
+
+The next Linux source distribution needs `hi_fns_app.py`, `hot_jass_config.py`, `scientific_results.py`, `hotjass_results.py`, `scientific_results_view.py`, and `scientific_results_export.py`, alongside `run_hi_fns.sh` and `requirements.txt`. Add these modules to the next curated manifest. The v0.1.0 inventory documents that release.
 
 Use a Linux source release with the existing launcher for the first distribution. The curated distribution includes the license, source, requirements, current Markdown documentation and examples. The application uses its built-in feedback-bar icon. The launcher installs the shared library from its Git tag and resolves GUI dependencies from their declared minimum versions. The [verified environment](benchmarks/results/release-candidate.md) is a reference for a tested dependency lock if exact installation repeatability is needed.
 
