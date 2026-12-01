@@ -1,0 +1,149 @@
+"""Headless scientific JSON and CSV ZIP contract checks."""
+
+import csv
+from dataclasses import replace
+from io import TextIOWrapper
+from itertools import product
+import json
+import math
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from benchmarks.scientific_results_acceptance import preset
+from hotjass_results import from_hotjass
+from scientific_results import Quantity
+from scientific_results_export import export_scientific_result, scientific_document
+
+
+def strict_json(data):
+    def invalid(value):
+        raise AssertionError(f"Non-standard JSON token {value}")
+
+    return json.loads(data, parse_constant=invalid)
+
+
+def at(values, indices):
+    for index in indices:
+        if values is None:
+            return None
+        values = values[index]
+    return values
+
+
+class ScientificExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        model = preset("TCV")
+        model.plasma.delayed_loss_factor = 1.0
+        model.beams[0].energy_fractions = (0, 0.6, 0.4)
+        op = model.operating_point()
+        scan = model.density_scan([op.ne0_m3])
+        result = from_hotjass(model, op, current=model.current_drive(op), scan=scan, device="TCV")
+        cls.precise = math.nextafter(1.0, math.inf)
+        extras = {
+            "test.precision": Quantity("test.precision", "1", cls.precise, "fixture", "direct"),
+            "test.non_finite": Quantity("test.non_finite", "1", float("inf"), "fixture", "direct"),
+            "test.missing": Quantity("test.missing", "1", None, "fixture", "unavailable",
+                                     availability="unavailable", reason="No sample"),
+            "test.partial": Quantity("test.partial", "1", (cls.precise, float("nan"), float("nan")), "fixture", "direct",
+                                     ("component",), ("component",), availability="partial",
+                                     sample_status=("available", "available", "not_computed")),
+        }
+        cls.result = replace(result, quantities={**result.quantities, **extras},
+                             provenance={"non_finite_metadata": float("-inf")})
+
+    def test_strict_json_round_trip(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "result.json"
+            export_scientific_result(self.result, path, format="json", stale=True)
+            data = strict_json(path.read_bytes())
+        self.assertEqual(data, scientific_document(self.result, stale=True))
+        self.assertTrue(data["export"]["inputs_stale"])
+        self.assertEqual(data["export"]["non_finite_fields"][0]["path"],
+                         ["result", "provenance", "non_finite_metadata"])
+        r = data["result"]
+        self.assertEqual(r["schema_version"], self.result.schema_version)
+        self.assertEqual(r["effective_inputs"]["plasma"]["q0"], self.result.effective_inputs["plasma"]["q0"])
+        self.assertEqual(r["grids"]["delayed_speed"]["shape"], [3, 121, 64])
+        self.assertEqual(r["grids"]["delayed_speed"]["coordinates"][0]["values"][1][23][51],
+                         self.result.grids["delayed_speed"].coordinates[0].values[1][23][51])
+        self.assertEqual(r["grids"]["plasma_rho"]["measures"][0]["weights"][20],
+                         self.result.grids["plasma_rho"].measures[0].weights[20])
+        q = r["quantities"]
+        self.assertEqual(q["test.precision"]["values"].hex(), self.precise.hex())
+        self.assertIsNone(q["test.non_finite"]["values"])
+        self.assertEqual(q["test.non_finite"]["availability"], "non_finite")
+        self.assertTrue(q["test.non_finite"]["reason"])
+        self.assertEqual(q["test.missing"]["reason"], "No sample")
+        self.assertEqual(q["test.partial"]["sample_status"], ["available", "non_finite", "not_computed"])
+
+    def test_csv_manifest_and_every_sample(self):
+        expected = scientific_document(self.result)["result"]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "result.zip"
+            export_scientific_result(self.result, path, format="csv")
+            with ZipFile(path) as archive:
+                manifest = strict_json(archive.read("manifest.json"))
+                self.assertEqual(manifest["csv_index_base"], 0)
+                data = manifest["result"]
+                self.assertEqual(data["grids"], expected["grids"])
+                self.assertEqual(data["scan"]["grid"], expected["scan"]["grid"])
+                self.assertEqual(data["scan"]["feasible"], expected["scan"]["feasible"])
+                seen = set()
+                for table in manifest["tables"]:
+                    scope = table["scope"]
+                    source = expected["quantities"] if scope == "point" else expected["scan"]["quantities"]
+                    stored = data["quantities"] if scope == "point" else data["scan"]["quantities"]
+                    with archive.open(table["file"]) as raw, TextIOWrapper(raw, encoding="utf-8", newline="") as stream:
+                        reader = csv.DictReader(stream)
+                        self.assertEqual(reader.fieldnames, table["columns"])
+                        for key in table["quantity_ids"]:
+                            self.assertNotIn((scope, key), seen)
+                            seen.add((scope, key))
+                            q = source[key]
+                            meta = stored[key]
+                            self.assertEqual(table["grid_ids"], q["grid_ids"])
+                            self.assertEqual(table["dimensions"], q["dimensions"])
+                            self.assertEqual(meta["has_sample_status"], q["sample_status"] is not None)
+                            self.assertEqual({k: v for k, v in meta.items() if k not in ("shape", "has_sample_status")},
+                                             {k: v for k, v in q.items() if k not in ("values", "sample_status")})
+                            shape = meta["shape"]
+                            if shape is None:
+                                row = next(reader)
+                                self.assertEqual((row["quantity_id"], row["row_kind"], row["sample_status"]),
+                                                 (key, "unavailable", q["availability"]))
+                                self.assertEqual(row["value_json"], "")
+                                continue
+                            for index in product(*(range(n) for n in shape)):
+                                row = next(reader)
+                                self.assertEqual((row["quantity_id"], row["row_kind"]), (key, "sample"))
+                                self.assertEqual(tuple(int(row[f"index_{dim}"]) for dim in table["dimensions"]), index)
+                                value = at(q["values"], index)
+                                copied = strict_json(row["value_json"])
+                                self.assertEqual(copied, value)
+                                if isinstance(value, float):
+                                    self.assertEqual(copied.hex(), value.hex())
+                                self.assertEqual(strict_json(row["mask_json"]), at(q["sample_status"], index))
+                                flag = at(q["sample_status"], index) or (
+                                    "available" if value is not None else q["availability"])
+                                self.assertEqual(row["sample_status"], flag)
+                        self.assertIsNone(next(reader, None))
+                self.assertEqual(seen, {("point", key) for key in expected["quantities"]}
+                                 | {("scan", key) for key in expected["scan"]["quantities"]})
+
+    def test_failed_write_preserves_existing_destination(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "result.json"
+            path.write_text("original", encoding="utf-8")
+            with patch("scientific_results_export.os.replace", side_effect=OSError("test failure")):
+                with self.assertRaisesRegex(OSError, "test failure"):
+                    export_scientific_result(self.result, path, format="json")
+            self.assertEqual(path.read_text(encoding="utf-8"), "original")
+            self.assertEqual(list(Path(work).iterdir()), [path])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

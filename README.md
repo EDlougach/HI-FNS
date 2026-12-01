@@ -41,7 +41,7 @@ After installation, run the last command to start the application directly witho
 1. A fresh launch opens an unsolved **NEW MACHINE** draft. Enter the missing geometry, field, current, density, and fixed confinement times, then supply heating inputs and press **Run**.
 2. To start from representative machine inputs instead, select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV**. Selecting a preset resets its inputs and starts a calculation.
 3. Use **Operating point** for the central-density diagnostics and **Scan** for the density sweep. After changing inputs, press **Run** and check **Dashboard** and **Assumptions**.
-4. Use **Save config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Run record (JSON)** exports a result and its solved inputs. **Load run record (JSON)...** restores the solved inputs and runs them again.
+4. Use **Save config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Run record (JSON)** exports a result and its solved inputs. **Load run record (JSON)...** restores the solved inputs and runs them again. The **Results** tab exports the complete scientific snapshot as [JSON or a CSV ZIP](docs/USER_GUIDE.md#scientific-exports).
 
 ## Verification and documentation
 

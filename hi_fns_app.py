@@ -35,6 +35,7 @@ from PIL import Image
 from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass
+from scientific_results_export import export_scientific_result
 from scientific_results_view import ScientificResultsView
 from hot_jass_config import (SCAN_BOUNDS, convert_hot_jass_config,
                              export_hot_jass_config, is_hot_jass_config)
@@ -1020,7 +1021,7 @@ class HIJassApp(ctk.CTk):
         return self.tv_scan.get() if self.mode == "Scan" else self.tv_op.get()
 
     def _build_scientific_tab(self):
-        self.scientific_view = ScientificResultsView(self.tv_op.tab("Results"))
+        self.scientific_view = ScientificResultsView(self.tv_op.tab("Results"), export=self._export_scientific)
         self.scientific_view.pack(fill="both", expand=True)
 
     def _render_scientific(self, result):
@@ -1032,6 +1033,25 @@ class HIJassApp(ctk.CTk):
             self._scientific_cache = (result, scientific)
         if self.scientific_view.result is not self._scientific_cache[1]:
             self.scientific_view.set_result(self._scientific_cache[1])
+
+    def _export_scientific(self, format_):
+        cached = self._scientific_cache
+        if cached is None or cached[1] is not self.scientific_view.result:
+            return
+        snapshot, scientific = cached
+        extension, label = (".json", "Scientific JSON") if format_ == "json" else (".zip", "Scientific CSV (ZIP)")
+        path = filedialog.asksaveasfilename(parent=self, title=f"Export {label}", defaultextension=extension,
+                                            filetypes=[(label, "*" + extension)])
+        if not path:
+            return
+        stale = snapshot is not self.last_result or self._solved_input_state != self._input_state()
+        try:
+            export_scientific_result(scientific, path, format=format_, stale=stale)
+        except (OSError, ValueError, TypeError) as exc:
+            self.scientific_view.feedback.configure(text="Export failed")
+            messagebox.showerror("Scientific export failed", str(exc), parent=self)
+            return
+        self.scientific_view.feedback.configure(text="Exported")
 
     def _build_deposition_tab(self):
         tab = self.tv_op.tab("Deposition")

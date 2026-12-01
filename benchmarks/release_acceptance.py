@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 from PIL import ImageGrab
@@ -671,6 +672,7 @@ def scientific_results(test):
     app = test.app
     test.tab("Results")
     view = app.scientific_view
+    assert all(button.cget("state") == "disabled" for button in view.export_buttons.values())
     assert view.copy_button.cget("state") == "disabled"
     assert app._scientific_cache is None and not test.current_calls
     test.tab("Dashboard")
@@ -706,6 +708,20 @@ def scientific_results(test):
         snapshot = view.result
         assert test.current_calls == [first.op] and adapt.call_count == 1
         assert app._scientific_cache[0] is app._current_cache[0] is first
+        json_path = test.work / "scientific.json"
+        zip_path = test.work / "scientific.zip"
+
+        def export(kind, path):
+            test.dialog(view.export_buttons[kind].invoke, "asksaveasfilename", path)
+            test.pump()
+
+        with patch.object(gui, "export_scientific_result", wraps=gui.export_scientific_result) as writer:
+            export("json", "")
+            export("csv", "")
+            assert not writer.called
+            export("json", json_path)
+            assert writer.call_args.args[0] is snapshot
+        assert read_json(json_path)["export"]["inputs_stale"] is False
         for width, height in DIMENSIONS:
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
@@ -753,6 +769,19 @@ def scientific_results(test):
             test.pump()
             assert app.result_input_notice.winfo_ismapped()
             assert view.result is snapshot
+            export("csv", zip_path)
+            with ZipFile(zip_path) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            assert manifest["export"]["inputs_stale"]
+            assert manifest["result"]["effective_inputs"]["operating_density_m3"] == first.op.ne0_m3
+            assert "component.delayed_survival" in manifest["result"]["quantities"]
+            assert "fusion.total_power" in manifest["result"]["quantities"]
+            assert view.export_buttons["json"].winfo_ismapped() and view.export_buttons["csv"].winfo_ismapped()
+            with patch.object(gui.messagebox, "showerror") as error:
+                export("json", test.work / "missing-dir" / "scientific.json")
+                assert error.call_count == 1 and "Scientific export failed" in error.call_args.args[0]
+                assert view.feedback.cget("text") == "Export failed"
+                assert view.result is snapshot and app.result_input_notice.winfo_ismapped()
             test.tab("Current")
             test.tab("Results")
             assert app._scientific_cache[0] is app._current_cache[0] is first
@@ -773,6 +802,12 @@ def scientific_results(test):
     assert view.result.quantities["power.nbi_captured"].values == second.op.P_capt_w
     assert view.result.quantities["current.nbi"].availability == "infeasible"
     assert "Infeasible" in view.header.cget("text")
+    export("json", json_path)
+    partial = read_json(json_path)["result"]
+    assert partial["feasible"] is False and partial["infeasible_reason"]
+    assert partial["quantities"]["power.nbi_captured"]["values"] == second.op.P_capt_w
+    assert partial["quantities"]["fusion.total_power"]["availability"] == "infeasible"
+    assert partial["quantities"]["fusion.total_power"]["values"] is None
     test.tab("Current")
     assert len(test.current_calls) == 2
     assert any("infeasible" in text.get_text().lower() for ax in app.current_fig.axes for text in ax.texts)

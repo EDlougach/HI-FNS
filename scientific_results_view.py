@@ -50,7 +50,7 @@ def _properties(value, prefix):
 
 
 class ScientificResultsView(ctk.CTkFrame):
-    def __init__(self, parent):
+    def __init__(self, parent, *, export):
         super().__init__(parent, fg_color="transparent")
         self.result = None
         self.rows = []
@@ -66,6 +66,12 @@ class ScientificResultsView(ctk.CTkFrame):
         self.view.set("Scalars")
         self.copy_button = ctk.CTkButton(toolbar, text="Copy table", width=98, command=self.copy_table)
         self.copy_button.pack(side="right")
+        self.export_buttons = {}
+        for format_, label in (("csv", "Export CSV"), ("json", "Export JSON")):
+            button = ctk.CTkButton(toolbar, text=label, width=98, state="disabled",
+                                   command=lambda kind=format_: export(kind))
+            button.pack(side="right", padx=(0, 5))
+            self.export_buttons[format_] = button
         self.feedback = ctk.CTkLabel(toolbar, text="")
         self.feedback.pack(side="right", padx=8)
 
@@ -101,6 +107,8 @@ class ScientificResultsView(ctk.CTkFrame):
 
     def set_result(self, result):
         self.result = result
+        for button in self.export_buttons.values():
+            button.configure(state="normal")
         state = "Feasible" if result.feasible else "Infeasible"
         if result.applicability == "outside_range":
             state += " · Outside thermal fit range"
