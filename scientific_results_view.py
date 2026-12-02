@@ -7,12 +7,21 @@ from tkinter import ttk
 import customtkinter as ctk
 
 from nbi_out_export import NBIOutOptions, PRESSURE_MODELS
+from fast_ion_moments import bin_fast_ion_spectrum
 from scientific_results import Quantity
 
 
 VIEWS = ("Scalars", "Profiles", "Beams", "Provenance", "Particle Balance", "Fast Ions")
 FAST_ION_SCOPES = {"Total": "total", "Beamlines": "beamline", "Components": "component",
                    "Total profiles": "total", "Beamline profiles": "beamline", "Component profiles": "component"}
+SPECTRUM_SCOPES = {"Total": "total", "Species": "species", "Beamline": "beamline", "Component": "component"}
+SPECTRUM_COLUMNS = {
+    "Particle spectrum": ("population_bin", "population_per_keV"),
+    "Energy spectrum": ("stored_energy_bin", "stored_energy_per_keV"),
+    "Cumulative particles": ("cumulative_population", "cumulative_population_fraction"),
+    "Cumulative energy": ("cumulative_stored_energy", "cumulative_stored_energy_fraction"),
+    "Pitch second moment": ("pitch_second_moment",),
+}
 ENTITY_AXES = ("beamline", "component", "species")
 CATEGORIES = {
     "geometry": "Geometry", "plasma": "Plasma", "fast_ion": "Fast ions",
@@ -81,15 +90,22 @@ class ScientificResultsView(ctk.CTkFrame):
         self.feedback = ctk.CTkLabel(toolbar, text="")
         self.feedback.pack(side="right", padx=8)
 
-        self.header = ctk.CTkLabel(self, text="Run a calculation to view scientific results.",
+        header_row = ctk.CTkFrame(self, fg_color="transparent")
+        header_row.grid(row=1, column=0, sticky="ew")
+        self.include_residence = ctk.BooleanVar(master=self, value=False)
+        ctk.CTkCheckBox(header_row, text="Include native residence samples in export",
+                        variable=self.include_residence).pack(side="right", padx=4)
+        self.header = ctk.CTkLabel(header_row, text="Run a calculation to view scientific results.",
                                    anchor="w", wraplength=680, justify="left")
-        self.header.grid(row=1, column=0, sticky="ew")
+        self.header.pack(side="left", fill="x", expand=True)
         self.filters = ctk.CTkFrame(self, fg_color="transparent")
         self.filters.grid(row=2, column=0, sticky="ew", pady=4)
         self.primary = ttk.Combobox(self.filters, state="readonly", width=19)
         self.secondary = ttk.Combobox(self.filters, state="readonly", width=36)
         self.entity = ttk.Combobox(self.filters, state="readonly", width=23)
         self.radius = ttk.Combobox(self.filters, state="readonly", width=15)
+        self.spectrum_kind = ttk.Combobox(self.filters, state="readonly", width=19)
+        self.spectrum_kind.bind("<<ComboboxSelected>>", lambda _: self._show_table())
         for menu in (self.primary, self.secondary):
             menu.bind("<<ComboboxSelected>>", self._filter)
         self.entity.bind("<<ComboboxSelected>>", lambda _: self._show_table())
@@ -186,7 +202,7 @@ class ScientificResultsView(ctk.CTkFrame):
         menu.pack(side="left", padx=(0, 5), fill="x" if expand else "none", expand=expand)
 
     def _switch(self, view):
-        for menu in (self.primary, self.secondary, self.entity, self.radius):
+        for menu in (self.primary, self.secondary, self.entity, self.radius, self.spectrum_kind):
             menu.pack_forget()
         if self.result is None:
             return
@@ -195,7 +211,7 @@ class ScientificResultsView(ctk.CTkFrame):
         elif view == "Beams":
             self._menu(self.primary, ("Beamlines", "Energy components", "Species"))
         elif view == "Fast Ions":
-            self._menu(self.primary, (*FAST_ION_SCOPES, "Assumptions"))
+            self._menu(self.primary, (*FAST_ION_SCOPES, "Spectra", "Assumptions"))
         elif view == "Particle Balance":
             self._menu(self.primary, ("Species", "Beamlines", "Energy components", "Reactions", "Assumptions"))
         elif view == "Profiles":
@@ -231,12 +247,26 @@ class ScientificResultsView(ctk.CTkFrame):
         return r.grids["species"].coordinates[0].values
 
     def _filter(self, _event=None):
-        for menu in (self.secondary, self.entity, self.radius):
+        for menu in (self.secondary, self.entity, self.radius, self.spectrum_kind):
             menu.pack_forget()
         self.particle_note.pack_forget()
+        self.secondary.configure(width=36)
         view = self.view.get()
         if view == "Fast Ions":
             group = self.primary.get()
+            if group == "Spectra":
+                self.secondary.configure(width=13)
+                self._menu(self.secondary, tuple(SPECTRUM_SCOPES))
+                selected_scope = SPECTRUM_SCOPES[self.secondary.get()]
+                if selected_scope != "total" and self._entities(selected_scope):
+                    self._menu(self.entity, self._entities(selected_scope))
+                grid = self.result.grids.get("deposition_rho")
+                radii = () if grid is None else tuple(
+                    f"ρ {value:.6g}" for value in grid.coordinates[0].values)
+                self._menu(self.radius, ("Volume integrated", *radii))
+                self._menu(self.spectrum_kind, tuple(SPECTRUM_COLUMNS))
+                self._show_table()
+                return
             scope = FAST_ION_SCOPES.get(group)
             if scope in ("beamline", "component") and self._entities(scope):
                 self._menu(self.entity, self._entities(scope))
@@ -358,9 +388,54 @@ class ScientificResultsView(ctk.CTkFrame):
                  quantities[key].availability.replace("_", " ")) for key in keys]
         return ("Quantity", "Value", "Unit", "Status"), rows, [self._metadata(quantities[key]) for key in keys]
 
+    def spectrum_radius(self):
+        if self.view.get() == "Fast Ions" and self.primary.get() == "Spectra" and self.radius.current() > 0:
+            return self.radius.current() - 1
+        return None
+
+    def _spectrum_table(self, diagnostic):
+        scope = SPECTRUM_SCOPES[self.secondary.get()]
+        entity = None
+        if scope != "total":
+            index = self.entity.current() if self.entity.winfo_manager() else -1
+            if index < 0:
+                return ("Status",), [("No entities available",)], [()]
+            if scope == "species":
+                entity = self.entity.get()
+            else:
+                entities = self.result.beamlines if scope == "beamline" else self.result.beam_components
+                entity = entities[index].id
+        spectrum = bin_fast_ion_spectrum(diagnostic, scope=scope, entity=entity, radial_index=self.spectrum_radius())
+        quantities = [spectrum.quantities[key] for key in SPECTRUM_COLUMNS[self.spectrum_kind.get()]]
+        edges = spectrum.grids["energy_edge"].coordinates[0].values
+        cumulative = quantities[0].dimensions == ("energy_edge",)
+        columns = ("Energy ≤ [keV]",) if cumulative else ("Lower [keV]", "Upper [keV]")
+        labels = (("Cumulative", "Fraction") if cumulative else ("Assumed pitch²",) if len(quantities) == 1
+                  else ("Bin content", "Bin average"))
+        columns += tuple(f"{label} [{q.unit}]" for label, q in zip(labels, quantities)) + ("Status",)
+        details = (("Selection", f"{self.secondary.get()} · {self.radius.get()}"),
+                   ("Quadrature", diagnostic.numerical.method),
+                   ("Angular assumption", diagnostic.assumptions["angular_model"]))
+        for label, q in zip(labels, quantities):
+            details += ((label, q.source),)
+            if q.reason:
+                details += ((f"{label} reason", q.reason),)
+        rows = []
+        for i in range(len(edges) if cumulative else len(edges) - 1):
+            values = [q.values[i] if q.values is not None else None for q in quantities]
+            statuses = [q.sample_status[i] if q.sample_status is not None else q.availability for q in quantities]
+            bounds = (edges[i],) if cumulative else (edges[i], edges[i+1])
+            rows.append((*(repr(float(bound)) for bound in bounds), *map(_text, values),
+                         " / ".join(dict.fromkeys(statuses))))
+        if not rows:
+            return ("Status",), [("No usable energy bins",)], [details]
+        return columns, rows, [details] * len(rows)
+
     def _fast_ion_table(self):
         diagnostic = self.fast_ions()
         group = self.primary.get()
+        if group == "Spectra":
+            return self._spectrum_table(diagnostic)
         if group == "Assumptions":
             rows = [("Angular model", diagnostic.settings.angular_model), ("Quadrature", diagnostic.numerical.method)]
             rows.extend(diagnostic.assumptions.items())
@@ -484,7 +559,7 @@ class ScientificResultsView(ctk.CTkFrame):
             title.append(("Selection", self.primary.get()))
             if self.entity.winfo_manager():
                 title.append(("Beam", self.entity.get()))
-        if self.view.get() == "Profiles" or (fast_ions and self.primary.get().endswith("profiles")):
+        if self.view.get() == "Profiles" or (fast_ions and (self.primary.get().endswith("profiles") or self.primary.get() == "Spectra")):
             title.extend(self.details[0])
         columns, rows = self.columns, self.rows
         if self.view.get() in ("Scalars", "Beams") or (

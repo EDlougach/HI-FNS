@@ -31,7 +31,7 @@ Dimmed entries retain their values when a selected model or zero source power ma
 | View | Tab | Use |
 |---|---|---|
 | Operating point | **Dashboard** | Feasibility, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
-| Operating point | **Deposition** | Full-energy beam-axis attenuation preview, radial confined birth, slowing-down estimate, and **Beam geometry**. |
+| Operating point | **Deposition** | Full-energy beam-axis attenuation preview, radial confined birth, volume-integrated residence spectrum, and **Beam geometry**. |
 | Operating point | **Power flow** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Profiles** | Radial density, temperatures, thermalization, geometry, fusion density, and available CX profiles. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
@@ -75,6 +75,14 @@ In the input rail under **Fast-ion diagnostics**, choose **Birth pitch + scatter
 The reconstruction uses one surviving residence measure. Perpendicular pressure is one transverse component. The kinetic scalar is one third of the pressure trace. Reconstructed betas use the corresponding volume-average fast-ion pressure and the on-axis magnetic pressure. The parallel and perpendicular moments carry the chosen angular assumption, including the limits of mean birth pitch and scalar survival.
 
 Scientific JSON and CSV ZIP include the versioned `extensions.fast_ion_moments` block with solved settings, assumptions, grids, residuals and quantities. CSV uses the `fast_ion_moments` table scope. The native scientific quantities and the HOT-JASS NBI_OUT writer retain their separate definitions. [Configuration setting](CONFIGURATION.md#fast-ion-diagnostic-setting)
+
+### Fast-ion spectra
+
+**Results → Fast Ions → Spectra** offers total, species, beamline and energy-component spectra at native radial nodes or integrated over the plasma volume. Choose particle or stored-energy bin contents and per-keV averages, cumulative values and fractions, or the assumed energy-weighted pitch second moment. **Copy table** includes energy boundaries and source metadata. Empty pitch bins and fractions with zero or unavailable totals are marked unavailable. The Deposition plot shows the volume-integrated particle spectrum for the active components and their total.
+
+Scientific JSON and CSV ZIP include `extensions.fast_ion_spectra` version 1 for every volume-integrated group. When a local radius is selected in Spectra, the same groups at that radius are also included. **Include native residence samples in export** additionally includes all available component, radius and quadrature samples. This option starts off to limit file size. The extension records native time, speed, energy, survival and volume weights, weighted particle and energy contributions, and the assumed pitch moment. CSV uses the `fast_ion_spectra` table scope.
+
+Bins include their right edge. The first includes zero, and each component injection energy is a boundary. Per-keV values are bin averages. Native residence contributions already include quadrature weights, including any contribution at the zero-energy endpoint. The pitch moment is an assumption and does not resolve a pitch distribution. [Fast-ion moments](#fast-ions)
 
 ### HOT-JASS NBI_OUT v1
 

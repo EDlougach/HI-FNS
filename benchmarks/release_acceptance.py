@@ -821,6 +821,39 @@ def scientific_results(test):
         for width, height in DIMENSIONS:
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
+            with patch.object(gui.physics, "thermalization_time", side_effect=AssertionError("unexpected thermalization")):
+                test.tab("Deposition")
+                ax = app.dep_fig.axes[-1]
+                total = next(artist for artist in ax.patches if artist.get_label() == "Total")
+                expected = gui.bin_fast_ion_spectrum(moments)
+                np.testing.assert_array_equal(total.get_data().values, expected.quantities["population_per_keV"].values)
+                assert len(ax.patches) >= 3 and ax.get_ylabel() == "Particles / keV"
+                test.tab("Results")
+                switch("Fast Ions")
+                choose(view.primary, "Spectra")
+                choose(view.spectrum_kind, "Particle spectrum")
+                assert "Bin average" in copy()
+                choose(view.secondary, "Species")
+                choose(view.entity, "D")
+                choose(view.radius, "ρ 0.2")
+                choose(view.spectrum_kind, "Cumulative energy")
+                assert "Cumulative [J m^-3]" in copy()
+                choose(view.secondary, "Beamline")
+                choose(view.entity, "NBI-1 · D")
+                choose(view.secondary, "Component")
+                choose(view.entity, "NBI-1 · D · E/3")
+                choose(view.spectrum_kind, "Pitch second moment")
+                clipboard = copy()
+                assert "Assumed pitch²" in clipboard and "np.float64" not in clipboard
+                assert view.spectrum_kind.winfo_x() + view.spectrum_kind.winfo_width() <= view.filters.winfo_width()
+                test.capture(f"spectra-{width}")
+                with patch.object(gui, "export_scientific_result", wraps=gui.export_scientific_result) as exporter:
+                    view.include_residence.set(True)
+                    export("json", json_path)
+                    assert exporter.call_args.kwargs["include_residence_samples"]
+                    view.include_residence.set(False)
+                spectra = read_json(json_path)["extensions"]["fast_ion_spectra"]
+                assert spectra["includes_native_samples"] and spectra["local_rho"] == .2
             switch("Fast Ions")
             choose(view.primary, "Total")
             assert "Native · stored energy" in copy() and "Reconstructed · stored energy" in copy()
@@ -920,6 +953,8 @@ def scientific_results(test):
             assert any(row["scope"] == "particle_balance" for row in manifest["tables"])
             assert manifest["extensions"]["fast_ion_moments"]["settings"]["angular_model"] == "parallel_only"
             assert any(row["scope"] == "fast_ion_moments" for row in manifest["tables"])
+            assert not manifest["extensions"]["fast_ion_spectra"]["includes_native_samples"]
+            assert any(row["scope"] == "fast_ion_spectra" for row in manifest["tables"])
             assert manifest["result"]["effective_inputs"]["operating_density_m3"] == first.op.ne0_m3
             assert "component.delayed_survival" in manifest["result"]["quantities"]
             assert "fusion.total_power" in manifest["result"]["quantities"]
@@ -963,7 +998,11 @@ def scientific_results(test):
     assert view.result.quantities["current.nbi"].availability == "infeasible"
     assert "Infeasible" in view.header.cget("text")
     export("json", json_path)
-    partial = read_json(json_path)["result"]
+    partial_doc = read_json(json_path)
+    partial = partial_doc["result"]
+    partial_spectra = partial_doc["extensions"]["fast_ion_spectra"]["quantities"]
+    assert partial_spectra["volume.total.population_bin"]["availability"] == "infeasible"
+    assert partial_spectra["volume.total.population_bin"]["reason"]
     assert partial["feasible"] is False and partial["infeasible_reason"]
     assert partial["quantities"]["power.nbi_captured"]["values"] == second.op.P_capt_w
     assert partial["quantities"]["fusion.total_power"]["availability"] == "infeasible"

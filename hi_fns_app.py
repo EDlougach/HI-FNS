@@ -1112,6 +1112,8 @@ class HIJassApp(ctk.CTk):
             options = self.scientific_view.ask_nbi_out_options(snapshot.device)
             if options is None:
                 return
+        spectrum_radius = self.scientific_view.spectrum_radius()
+        include_residence = bool(self.scientific_view.include_residence.get())
         path = filedialog.asksaveasfilename(parent=self, title=f"Export {label}", defaultextension=extension,
                                             filetypes=[(label, "*" + extension)])
         if not path:
@@ -1133,7 +1135,8 @@ class HIJassApp(ctk.CTk):
             else:
                 export_scientific_result(scientific, path, format=format_, stale=stale,
                                          particle_balance=self._particle_balance(snapshot, scientific),
-                                         fast_ions=self._fast_ions(snapshot, scientific))
+                                         fast_ions=self._fast_ions(snapshot, scientific),
+                                         spectrum_radius=spectrum_radius, include_residence_samples=include_residence)
         except (OSError, ValueError, TypeError) as exc:
             self.scientific_view.feedback.configure(text="Export failed")
             messagebox.showerror("Scientific export failed", str(exc), parent=self)

@@ -2,6 +2,8 @@
 
 ## Unreleased — HI-FNS 0.2.0
 
+- Added fast-ion residence spectra to Deposition and Results. Scientific JSON and CSV ZIP include conservative spectrum bins, with optional native residence samples.
+
 - Added **Fast Ions** tables in Results, reconstructed moment plots in Profiles, and a versioned scientific export extension for the solved angular assumption and moments.
 
 - Added **Particle Balance** to Results. Scientific JSON and CSV ZIP include isotope and beam particle budgets, reaction rates, gas equivalents and solved diagnostic settings.

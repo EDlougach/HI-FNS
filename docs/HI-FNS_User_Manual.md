@@ -198,6 +198,11 @@ assumption. The Profiles tab has a Fast Ions plot view. Scientific exports
 include the reconstructed diagnostic in a separate extension. See the [Fast Ions
 guide](USER_GUIDE.md#fast-ions).
 
+The **Spectra** selection in **Fast Ions** shows particle and stored-energy
+distributions, cumulative quantities and the assumed pitch second moment.
+Scientific JSON and CSV ZIP include binned spectra. Full native residence
+samples are optional and increase file size. See the [spectrum guide](USER_GUIDE.md#fast-ion-spectra).
+
 **Export NBI_OUT** saves the HOT-JASS v1 compatibility file for the solved
 operating point. Choose the grid size and fast-ion pressure convention in the
 export dialog. Reconstructed quantities and placeholders follow the HOT-JASS

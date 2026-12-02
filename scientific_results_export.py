@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from scientific_results import Quantity, ScientificResult
+from scientific_results import Coordinate, Grid, Quantity, ScientificResult
 
 
 FORMAT = "HI-FNS scientific result"
@@ -70,7 +70,64 @@ def _record(value, path, non_finite):
     return value
 
 
-def scientific_document(result: ScientificResult, *, stale: bool = False, particle_balance=None, fast_ions=None):
+def _spectrum_extension(fast_ions, radial_index, include_samples):
+    """Export all volume groups and, when selected, the same groups at one native radius."""
+    from fast_ion_moments import bin_fast_ion_spectrum
+
+    snapshot = fast_ions.snapshot
+    selections = {"total": ("total", None)}
+    selections.update({f"species.{s}": ("species", s) for s in ("H", "D", "T")})
+    selections.update({line.id: ("beamline", line.id) for line in snapshot.beamlines})
+    selections.update({part.id: ("component", part.id) for part in snapshot.beam_components})
+    quantities, grids = {}, {}
+    locations = {"volume": None}
+    if radial_index is not None:
+        locations["local"] = radial_index
+    for location, index in locations.items():
+        for label, (scope, entity) in selections.items():
+            spectrum = bin_fast_ion_spectrum(fast_ions, scope=scope, entity=entity, radial_index=index)
+            grids.update(spectrum.grids)
+            quantities.update({f"{location}.{label}.{name}": q for name, q in spectrum.quantities.items()})
+
+    samples = fast_ions.residence
+    metadata = {"version": 1, "settings": fast_ions.settings, "assumptions": fast_ions.assumptions,
+                "numerical": fast_ions.numerical, "locations": locations,
+                "bin_convention": "Bins include their right edge. The first bin includes zero.",
+                "includes_native_samples": include_samples, "quantities": quantities, "grids": grids}
+    if radial_index is not None:
+        metadata["local_rho"] = snapshot.grids["deposition_rho"].coordinates[0].values[radial_index]
+    if include_samples:
+        for grid_id in ("component", "deposition_rho"):
+            if grid_id in snapshot.grids:
+                grids[grid_id] = snapshot.grids[grid_id]
+        axis = "residence_sample"
+        coords = tuple(range(len(samples.normalized_time)))
+        grids[axis] = Grid(axis, (axis,), (len(coords),), (Coordinate(axis, "1", (axis,), coords),), "quadrature")
+        cube = ("component", "deposition_rho", axis)
+        for key, unit, dims, source in (
+            ("normalized_time", "1", (axis,), "Normalized slowing-down time node"),
+            ("time_weights", "1", (axis,), "Normalized time quadrature weight before survival"),
+            ("injection_energy_keV", "keV", ("component",), "Solved component injection energy"),
+            ("speed_ratio", "1", cube, "Speed divided by injection speed"),
+            ("energy_keV", "keV", cube, "Component injection energy times squared speed ratio"),
+            ("survival", "1", cube, "Delayed survival at the quadrature node"),
+            ("population_density", "m^-3", cube, "Particle density contribution with residence quadrature applied"),
+            ("stored_energy_density", "J m^-3", cube, "Energy density contribution with residence quadrature applied"),
+            ("pitch_second_moment", "1", cube, "Assumed conditional pitch second moment"),
+            ("radial_volume_weights_m3", "m^3", ("deposition_rho",), "Native radial volume quadrature weight"),
+        ):
+            array = getattr(samples, key)
+            values = array.tolist() if array is not None and array.size else None
+            name = f"native_samples.{key}"
+            quantities[name] = Quantity(name, unit, values, source, "approximate", dims,
+                                        tuple(dim for dim in dims if dim in grids),
+                                        availability="available" if values is not None else "not_computed",
+                                        reason=None if values is not None else "No native samples were retained for this quantity.")
+    return metadata
+
+
+def scientific_document(result: ScientificResult, *, stale: bool = False, particle_balance=None, fast_ions=None,
+                        spectrum_radius=None, include_residence_samples=False):
     """Build the strict-JSON scientific document from one solved snapshot."""
     non_finite = []
     data = _record(result, ("result",), non_finite)
@@ -109,6 +166,10 @@ def scientific_document(result: ScientificResult, *, stale: bool = False, partic
         }
         document.setdefault("extensions", {})["fast_ion_moments"] = _record(
             extension, ("extensions", "fast_ion_moments"), non_finite)
+        if fast_ions.residence is not None:
+            spectra = _spectrum_extension(fast_ions, spectrum_radius, include_residence_samples)
+            document["extensions"]["fast_ion_spectra"] = _record(
+                spectra, ("extensions", "fast_ion_spectra"), non_finite)
     return document
 
 
@@ -209,11 +270,13 @@ def atomic_output(path):
 
 
 def export_scientific_result(result: ScientificResult, path, *, format: str, stale: bool = False,
-                             particle_balance=None, fast_ions=None):
+                             particle_balance=None, fast_ions=None,
+                        spectrum_radius=None, include_residence_samples=False):
     """Write JSON or a CSV ZIP atomically, retaining any existing file on failure."""
     if format not in ("json", "csv"):
         raise ValueError(f"Unknown scientific export format: {format}")
-    document = scientific_document(result, stale=stale, particle_balance=particle_balance, fast_ions=fast_ions)
+    document = scientific_document(result, stale=stale, particle_balance=particle_balance, fast_ions=fast_ions,
+                                   spectrum_radius=spectrum_radius, include_residence_samples=include_residence_samples)
     with atomic_output(path) as file:
         if format == "csv":
             _csv_archive(document, file)

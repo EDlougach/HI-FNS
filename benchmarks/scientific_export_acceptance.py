@@ -199,6 +199,52 @@ class ScientificExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same solved snapshot"):
             scientific_document(replace(science), fast_ions=fast)
 
+    def test_residence_spectra_exports_and_conservation(self):
+        science = self.result
+        fast = calculate_fast_ion_moments(science, retain_residence=True)
+        args = dict(fast_ions=fast, spectrum_radius=25, stale=True)
+        doc = scientific_document(science, **args)
+        ext = doc["extensions"]["fast_ion_spectra"]
+        self.assertEqual(ext["version"], 1)
+        self.assertFalse(ext["includes_native_samples"])
+        self.assertEqual(ext["locations"], {"volume": None, "local": 25})
+        q = ext["quantities"]
+        edges = ext["grids"]["energy_edge"]["coordinates"][0]["values"]
+        self.assertTrue(all(e in edges for e in fast.residence.injection_energy_keV))
+        for location, prefix in (("volume", "reconstructed.total."), ("local", "reconstructed.total.profile.")):
+            for name, integrated, profile in (
+                ("population", "population", "density"), ("stored_energy", "stored_energy", "energy_density"),
+                ("pressure_parallel", "pressure_parallel_integral", "pressure_parallel"),
+                ("pressure_perpendicular", "pressure_perpendicular_integral", "pressure_perpendicular"),
+            ):
+                expected = fast.quantities[prefix + (integrated if location == "volume" else profile)].values
+                if location == "local":
+                    expected = expected[25]
+                values = q[f"{location}.total.{name}_bin"]["values"]
+                self.assertTrue(math.isclose(math.fsum(values), expected, rel_tol=5e-14))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "spectra.zip"
+            export_scientific_result(science, path, format="csv", include_residence_samples=True, **args)
+            with ZipFile(path) as archive:
+                manifest = strict_json(archive.read("manifest.json"))
+                self.assertTrue(manifest["extensions"]["fast_ion_spectra"]["includes_native_samples"])
+                def find_rows(key):
+                    table = next(x for x in manifest["tables"] if x["scope"] == "fast_ion_spectra"
+                                 and key in x["quantity_ids"])
+                    with TextIOWrapper(archive.open(table["file"]), encoding="utf-8") as file:
+                        return [row for row in csv.DictReader(file) if row["quantity_id"] == key]
+                key = "local.total.population_bin"
+                self.assertEqual([json.loads(r["value_json"]) for r in find_rows(key)], q[key]["values"])
+                rows = find_rows("native_samples.energy_keV")
+                self.assertEqual(len(rows), fast.residence.energy_keV.size)
+                j, r, k = (int(rows[-1][f"index_{axis}"]) for axis in
+                           ("component", "deposition_rho", "residence_sample"))
+                self.assertEqual(json.loads(rows[-1]["value_json"]), fast.residence.energy_keV[j, r, k])
+            path = Path(temp) / "spectra.json"
+            export_scientific_result(science, path, format="json", include_residence_samples=True, **args)
+            native = strict_json(path.read_bytes())["extensions"]["fast_ion_spectra"]["quantities"]
+            self.assertEqual(native["native_samples.survival"]["values"], fast.residence.survival.tolist())
+
     def test_failed_write_preserves_existing_destination(self):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / "result.json"
