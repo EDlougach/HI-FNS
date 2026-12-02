@@ -2038,31 +2038,6 @@ class HIJassApp(ctk.CTk):
             self._current_cache = (result, result.model.current_drive(result.op))
         return self._current_cache[1]
 
-    @staticmethod
-    def _current_by_beamline(model, current):
-        """Sum signed component currents and weight efficiency by injected power."""
-        n = len(model.beams)
-        currents = np.zeros(n)
-        profiles = np.zeros((n, len(current.rho)))
-        weighted_efficiency = np.zeros(n)
-        rows = zip(model.beam_components(), current.I_nb_per_beam_A,
-                   current.j_nb_per_beam, current.eta_cd_per_beam)
-        for (line, beam), driven, density, efficiency in rows:
-            currents[line] += driven
-            profiles[line] += density
-            weighted_efficiency[line] += efficiency * beam.power_MW
-        efficiencies = [total / beam.power_MW if beam.power_MW > 0.0 else None
-                        for total, beam in zip(weighted_efficiency, model.beams)]
-        return currents, profiles, efficiencies
-
-    @staticmethod
-    def _assumed_current_density(result, current):
-        # HOT-JASS displays this analytic profile from the returned exponent.
-        # V / (2 pi R0) is the area factor used by the library for integration.
-        area = result.volume_m3 / (2.0 * np.pi * result.model.plasma.major_radius)
-        shape = np.maximum(1.0 - np.asarray(current.rho)**2, 0.0)**current.nu_j
-        return current.I_p_A * (1.0 + current.nu_j) * shape / area
-
     def _render_current(self, result: Result):
         current = self._current_drive(result)
         fig = self.current_fig
@@ -2082,7 +2057,11 @@ class HIJassApp(ctk.CTk):
         rho = np.asarray(current.rho)
         nb = np.asarray(current.j_nb) * ma
         bs = np.asarray(current.j_bs) * ma
-        currents, line_profiles, efficiencies = self._current_by_beamline(model, current)
+        quantities = self._scientific_result(result).quantities
+        currents = quantities["beamline.nbi_current"].values
+        line_profiles = np.asarray(quantities["beamline.nbi_current_density"].values)
+        efficiencies = quantities["beamline.nbi_efficiency"].values
+        fast_currents = quantities["beamline.unshielded_current"].values
         direction = "CCW" if model.plasma.ip_sign > 0.0 else "CW"
         lines = [
             disclaimer,
@@ -2094,25 +2073,41 @@ class HIJassApp(ctk.CTk):
         ]
         if current.I_ind_A < 0.0:
             lines[-1] += "   ·   Non-inductive current exceeds Ip"
-        for i, (beam, driven, eta) in enumerate(zip(model.beams, currents, efficiencies), 1):
+        for i, (beam, driven, fast, eta) in enumerate(zip(model.beams, currents, fast_currents, efficiencies), 1):
             label = "co" if beam.co_current else "counter"
             lines.append(f"NBI-{i} ({beam.species}, {label})  {driven * ma:+.4g} MA   ·   "
-                         f"η_CD {self._fmt(eta)}   ·   injected {beam.power_MW:.3g} MW")
-        injected = sum(beam.power_MW for beam in model.beams)
-        lines.append(f"Total η_CD {self._fmt(current.eta_cd if injected > 0 else None)}   ·   "
-                     f"η_CD = I_NB × R₀ × line-average nₑ / injected NBI power   [10²⁰ A W⁻¹ m⁻²]")
+                         f"unshielded {fast * ma:+.4g} MA   ·   η_CD {self._fmt(eta)}   ·   injected {beam.power_MW:.3g} MW")
+        unshielded = quantities["current.unshielded_current"].values
+        lines.append(f"Total unshielded NBI {unshielded * ma:+.4g} MA (native-grid integral)")
+        lines.append(f"Total η_CD {self._fmt(quantities['current.nbi_efficiency'].values)}   ·   "
+                     f"η_CD = I_NB × R₀ × radial-average nₑ / injected NBI power   [10²⁰ A W⁻¹ m⁻²]")
         if len(current.shielding) == rho.size:
-            lines.append(f"Electron shielding multiplier j_NB / j_fast   "
+            lines.append(f"Electron shielding multiplier applied to j_fast   "
                          f"{current.shielding[0]:.3f} at ρ=0   ·   "
                          f"{np.interp(0.5, rho, current.shielding):.3f} at ρ=0.5")
+        for name, label in (("bootstrap", "Bootstrap"), ("assumed_total", "Assumed Ip")):
+            prefix = f"current.{name}_profile"
+            integral = quantities[f"{prefix}_integral"].values
+            residual = quantities[f"{prefix}_residual"].values
+            relative = quantities[f"{prefix}_relative_residual"].values
+            lines.append(f"{label} native-grid integral {integral * ma:+.5g} MA   ·   "
+                         f"minus scalar {residual:+.4g} A ({self._fmt(relative, '{:+.3%}')})")
+        configured_q = quantities["plasma.assumed_q0_input"].values
+        axis_q = quantities["current.effective_axis_q"].values
+        q_line = f"Assumed q: configured axis {configured_q:.4g} · effective axis {axis_q:.4g} · estimated edge {current.q_edge:.4g}"
+        if current.q0 > current.q_cyl:
+            q_line += " · profile exponent clamped to zero"
+        lines.append(q_line)
         if not model.plasma.profile_averaging:
             lines.append("Flat 0-D plasma. Bootstrap current is zero.")
         self.current_readout.configure(text="\n".join(lines))
 
         ax_j, ax_q, ax_i = fig.subplots(1, 3, width_ratios=(2.25, 1.55, 1.15))
-        ax_j.plot(rho, self._assumed_current_density(result, current) * ma, color="0.48", ls="--",
+        ax_j.plot(rho, np.asarray(quantities["current.assumed_total_density"].values) * ma, color="0.48", ls="--",
                   label="assumed total")
-        ax_j.plot(rho, nb, color="#3fa7a7", label="total NBI")
+        ax_j.plot(rho, nb, color="#3fa7a7", label="shielded NBI")
+        fast_profile = np.asarray(quantities["current.unshielded_density"].values)
+        ax_j.plot(rho, fast_profile * ma, color="#3fa7a7", ls="--", label="unshielded NBI")
         ax_j.plot(rho, bs, color="#e0913a", label="bootstrap")
         ax_j.plot(rho, nb + bs, color="#c0504d", label="non-inductive")
         for i, (beam, profile, color) in enumerate(zip(model.beams, line_profiles, ("#3b6fb0", "#7f5fb3")), 1):

@@ -162,6 +162,55 @@ class ScientificResultsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not align"):
             self.adapt(model, point, current=current)
 
+    def test_current_profile_integrals_and_signed_residuals(self):
+        for name in ("T-15MD", "PONTE", "TCV"):
+            with self.subTest(preset=name):
+                model = preset(name)
+                if name == "TCV":
+                    model.plasma.q0 = 20
+                point = model.operating_point()
+                current = model.current_drive(point)
+                result = self.adapt(model, point, current=current)
+                q = result.quantities
+                weights = np.asarray(result.grids["current_rho"].measures[1].weights)
+                expected = np.asarray(current.j_fast_per_beam)
+                total = expected.sum(axis=0)
+                np.testing.assert_allclose(q["current.unshielded_density"].values, total, atol=1e-10)
+                np.testing.assert_allclose(q["current.unshielded_current"].values, total @ weights)
+                for i, line in enumerate(model.beams):
+                    indices = [j for j, (beamline, _) in enumerate(model.beam_components()) if beamline == i]
+                    profile = expected[indices].sum(axis=0)
+                    np.testing.assert_allclose(q["beamline.unshielded_current_density"].values[i], profile)
+                    np.testing.assert_allclose(q["beamline.unshielded_current"].values[i], profile @ weights)
+                np.testing.assert_allclose(expected * np.asarray(current.shielding), current.j_nb_per_beam)
+                for ref, scalar, j in (("bootstrap", current.I_bs_A, current.j_bs),
+                                       ("assumed_total", current.I_p_A, q["current.assumed_total_density"].values)):
+                    prefix = f"current.{ref}_profile"
+                    integral = np.asarray(j) @ weights
+                    self.assertAlmostEqual(q[f"{prefix}_integral"].values, integral)
+                    self.assertAlmostEqual(q[f"{prefix}_residual"].values, integral - scalar)
+                    self.assertAlmostEqual(q[f"{prefix}_relative_residual"].values, (integral - scalar)/abs(scalar))
+                self.assertIsNone(q["current.inductive_density"].values)
+                if name == "T-15MD":
+                    self.assertAlmostEqual(q["current.bootstrap_profile_residual"].values, -20132.59156, places=3)
+                elif name == "PONTE":
+                    self.assertLess(q["current.inductive_remainder"].values, 0)
+                    self.assertGreater(q["current.non_inductive_fraction"].values, 1)
+                else:
+                    self.assertEqual(q["plasma.assumed_q0_input"].values, 20)
+                    self.assertEqual(q["current.assumed_profile_exponent"].values, 0)
+                    self.assertAlmostEqual(q["current.effective_axis_q"].values, 2.6914, places=4)
+
+    def test_flat_bootstrap_relative_residual_has_no_denominator(self):
+        model = preset("TCV")
+        model.plasma.profile_averaging = False
+        op = model.operating_point()
+        result = self.adapt(model, op, current=model.current_drive(op))
+        q = result.quantities
+        self.assertEqual(q["current.bootstrap_profile_residual"].values, 0)
+        self.assertEqual(q["current.bootstrap_profile_relative_residual"].availability, "not_applicable")
+        self.assertIsNone(q["current.bootstrap_profile_relative_residual"].values)
+
     def test_scan_and_infeasible_partial_outputs(self):
         model = preset("PONTE")
         grid = (model.plasma.n_e_min, model.plasma.central_density)

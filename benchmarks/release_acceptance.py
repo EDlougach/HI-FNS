@@ -269,7 +269,9 @@ def power_and_current(test, result):
     assert asdict(current) == asdict(direct)
     closure = abs(current.I_p_A - current.I_nb_A - current.I_bs_A - current.I_ind_A)
     assert closure < 1e-8
-    line_i, line_j, efficiency = app._current_by_beamline(model, current)
+    quantities = app._scientific_result(result).quantities
+    line_i, line_j, efficiency = (np.asarray(quantities[f"beamline.{key}"].values)
+                                  for key in ("nbi_current", "nbi_current_density", "nbi_efficiency"))
     np.testing.assert_allclose(line_j.sum(axis=0), current.j_nb)
     np.testing.assert_allclose(line_i.sum(), current.I_nb_A)
     area = result.volume_m3 / (2 * np.pi * model.plasma.major_radius)
@@ -978,7 +980,14 @@ def scientific_results(test):
                 assert view.feedback.cget("text") == "Export failed"
                 assert view.result is snapshot and app.result_input_notice.winfo_ismapped()
             test.tab("Current")
+            summary = app.current_readout.cget("text")
+            assert "Bootstrap native-grid integral" in summary and "Assumed Ip native-grid integral" in summary
+            assert "configured axis" in summary and "effective axis" in summary
+            assert any(line.get_label() == "unshielded NBI" for line in app.current_fig.axes[0].lines)
             test.tab("Results")
+            switch("Scalars")
+            choose(view.primary, "Current")
+            assert "bootstrap profile relative residual" in copy() and "effective axis q" in copy()
             assert app._scientific_cache[0] is app._current_cache[0] is first
         assert test.current_calls == [first.op] and adapt.call_count == particle.call_count == fast.call_count == 1
 

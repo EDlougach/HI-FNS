@@ -620,6 +620,14 @@ def _current_results(data, op, current, cfg, by_line, area):
             norm = "signed current / prescribed Ip"
         elif field == "n_line_m3":
             norm = "trapezoid integral of electron density over normalized radius"
+        elif field == "shielding":
+            norm = "Multiplier applied to signed unshielded fast-ion current, including where both currents are zero"
+        elif field == "q0":
+            norm = "Axis q parameter supplied to the current model after its minimum floor; see effective_axis_q"
+        elif field == "q":
+            norm = "Prescribed-current model with cylindrical peaking and an estimated toroidal edge correction"
+        elif field == "nu_star_e":
+            norm = "Electron collisionality evaluated with the assumed q profile and reduced geometry"
         elif field == "I_bs_A":
             norm = "authoritative integral on the internal edge-clustered quadrature grid"
         elif field == "j_bs":
@@ -636,6 +644,32 @@ def _current_results(data, op, current, cfg, by_line, area):
         currents = _sum_groups(np.asarray(current.I_nb_per_beam_A), by_line)
         profiles = _sum_groups(np.asarray(current.j_nb_per_beam), by_line)
         weight = np.asarray(data.grids["current_rho"].measures[1].weights)
+        unshielded_lines = _sum_groups(np.asarray(current.j_fast_per_beam).reshape(-1, rho.size), by_line)
+        unshielded_total = np.sum(unshielded_lines, axis=0)
+        profile_integrals = (
+            ("bootstrap", float(np.asarray(current.j_bs) @ weight), current.I_bs_A),
+            ("assumed_total", float(assumed @ weight), current.I_p_A),
+        )
+    else:
+        profile_integrals = (("bootstrap", None, None), ("assumed_total", None, None))
+
+    for name, integral, scalar in profile_integrals:
+        prefix = f"current.{name}_profile"
+        source = "Native samples integrated using the current_rho poloidal area weights"
+        data.derived(f"{prefix}_integral", "A", integral, source, reference_frame=IP_FRAME,
+                     availability=availability if current is None else None, reason=reason if current is None else None)
+        residual = None if integral is None else integral - scalar
+        comparison = ("authoritative edge-clustered bootstrap integral" if name == "bootstrap"
+                      else "prescribed plasma current")
+        data.derived(f"{prefix}_residual", "A", residual, f"Native profile integral minus {comparison}",
+                     reference_frame=IP_FRAME, availability=availability if current is None else None,
+                     reason=reason if current is None else None)
+        relative = None if residual is None or scalar == 0 else residual / abs(scalar)
+        data.derived(f"{prefix}_relative_residual", "1", relative,
+                     f"Signed profile residual divided by the magnitude of the {comparison}",
+                     availability=(availability if current is None else "not_applicable" if scalar == 0 else None),
+                     reason=(reason if current is None else "The reference current is zero." if scalar == 0 else None))
+    if current is not None:
         power = np.asarray(data.quantities["beamline.nbi_injected"].values)
         efficiency = _divide(currents * cfg.geometry.major_radius * current.n_line_m3 * 1e-20, power)
     for id_, units, axes, calculate, formula in (
@@ -644,8 +678,16 @@ def _current_results(data, op, current, cfg, by_line, area):
         ("current.non_inductive_density", "A m^-2", ("current_rho",),
          lambda: np.asarray(current.j_nb) + current.j_bs, "NBCD + bootstrap"),
         ("current.non_inductive", "A", (), lambda: current.I_nb_A + current.I_bs_A, "NBCD + bootstrap"),
-        ("current.bootstrap_profile_integral", "A", (), lambda: np.asarray(current.j_bs) @ weight,
-         "Integral of returned bootstrap samples using the reduced area measure"),
+        ("current.unshielded_density", "A m^-2", ("current_rho",), lambda: unshielded_total,
+         "Sum of signed fast-ion current profiles before electron shielding"),
+        ("current.unshielded_current", "A", (), lambda: unshielded_total @ weight,
+         "Native-grid integral of total unshielded fast-ion current density"),
+        ("beamline.unshielded_current_density", "A m^-2", ("beamline", "current_rho"), lambda: unshielded_lines,
+         "Sum of signed unshielded component current profiles by beamline"),
+        ("beamline.unshielded_current", "A", ("beamline",), lambda: unshielded_lines @ weight,
+         "Native-grid integrals of unshielded fast-ion current density by beamline"),
+        ("current.effective_axis_q", "1", (), lambda: current.q[0],
+         "Returned q at rho=0 after clamping the assumed current-profile exponent"),
         ("balance.current_residual", "A", (), lambda: current.I_p_A - current.I_nb_A - current.I_bs_A - current.I_ind_A,
          "Prescribed current minus NBCD, bootstrap and inductive remainder"),
         ("beamline.nbi_current", "A", ("beamline",), lambda: currents, "Sum of signed component currents"),

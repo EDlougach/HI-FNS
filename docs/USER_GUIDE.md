@@ -66,6 +66,14 @@ In **Results → Particle Balance**, use **Species**, **Beamlines**, **Energy co
 
 Scientific JSON and CSV ZIP carry the optional versioned `extensions.particle_balance` block with solved settings and assumptions. In JSON, the block contains named quantities. In CSV ZIP, its quantities use the existing manifest and CSV layout under the `particle_balance` table scope. The native scientific schema and NBI_OUT v1 format are unchanged. Exports of stale results retain the saved diagnostic settings.
 
+### Current profile comparisons
+
+The **Current** tab shows both shielded NBCD and the unshielded fast-ion current. Positive current flows along the prescribed plasma current. The shielding multiplier is applied locally to the signed fast-ion profile. Efficiency uses the signed NBCD, major radius, axis-to-edge radial average electron density, and injected beam power.
+
+The bootstrap scalar uses the library's edge-clustered quadrature. The Current tab separately reports the integral of the returned native bootstrap samples, and the integral of the sampled assumed total current profile against prescribed Iₚ. Each residual is the profile integral minus its reference scalar. The relative residual divides by the magnitude of the reference and is undefined for a zero reference. The native profiles retain their original normalization.
+
+The configured axis safety factor can differ from the effective axis value when the assumed current-profile exponent is clamped to zero. The q and electron collisionality curves use the assumed profile. **Results** and scientific exports include the comparisons and native-grid unshielded currents. The signed inductive remainder is a scalar.
+
 ### Fast Ions
 
 In **Results → Fast Ions**, select **Total**, **Beamlines**, **Components** or the corresponding native-grid profile tables. The Total table lists native and reconstructed density, mean energy, energy, pressure and beta. Difference rows compare the reconstructed and native values shown in the row details. Relative differences use the magnitude of the native reference and are unavailable when it is zero. Use **Copy table** for numbers and source metadata.

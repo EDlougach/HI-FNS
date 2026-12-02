@@ -188,9 +188,13 @@ The tab reuses the Current diagnostic and does not run the solver. Exports
 retain partial results for infeasible points and leave unavailable data
 explicit. Profiles retain their native sampling without interpolation.
 The integral of displayed bootstrap samples can differ from the authoritative
-scalar evaluated on the solver's finer quadrature grid. Scan profiles are
-limited to the data retained by the solver. Use **Run record (JSON)** to save
-a case for later reloading.
+scalar evaluated on the library's finer quadrature grid. The Current tab
+and Results show signed residuals for both bootstrap and assumed total
+current, along with native-grid unshielded current and the effective axis
+safety factor. [Current profile comparisons](USER_GUIDE.md#current-profile-comparisons)
+
+Scan profiles are limited to the data retained by the solver. Use **Run record
+(JSON)** to save a case for later reloading.
 
 **Fast Ions** provides native and reconstructed moments in Results, with
 component and beamline tables, native-grid profiles and the solved angular
