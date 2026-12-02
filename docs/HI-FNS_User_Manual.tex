@@ -1,0 +1,70 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{amsmath,amssymb}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=24mm,headheight=14pt]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\usepackage{markdown}
+
+\markdownSetup{
+  texMathDollars = true,
+  texMathSingleBackslash = true,
+  pipeTables = true,
+  fencedCode = true,
+  underscores = false,
+  smartEllipses = false,
+  tightLists = true,
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\setlist{topsep=0.25em,itemsep=0.15em}
+\setkeys{Gin}{width=\linewidth,keepaspectratio}
+\hypersetup{
+  pdftitle={HI-FNS v0.2.0 User Manual},
+  pdfsubject={Physics, user interface, and beginner's guide},
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{HI-FNS User Manual}
+\fancyhead[R]{Application v0.2.0}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{35mm}
+{\Huge\bfseries HI-FNS\par}
+\vspace{5mm}
+{\LARGE User Manual\par}
+\vspace{8mm}
+{\large Physics \textbullet{} User interface \textbullet{} Beginner's guide\par}
+\vfill
+{\large Application v0.2.0 \textbullet{} hotjass v0.9.0 \textbullet{} configuration schema 1\par}
+\vspace{4mm}
+{\large 2 December 2026\par}
+\vspace{16mm}
+\begin{minipage}{0.82\textwidth}
+\centering
+HI-FNS is a desktop interface to a compact hot-ion plasma model. Its physics
+engine, \texttt{hotjass}, is maintained as a separate package and pinned by
+the application.
+\end{minipage}
+\vfill
+\end{titlepage}
+
+\tableofcontents
+\clearpage
+\markdownInput{HI-FNS_User_Manual.md}
+
+\end{document}
