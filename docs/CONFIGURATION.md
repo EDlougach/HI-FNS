@@ -1,6 +1,8 @@
 # Machine configuration JSON
 
-Use **Save config** and **Load config** in **Presets**. Version 1 stores editable inputs only. The loader checks the entire document before applying it, then waits for **Run**. An invalid document leaves the current configuration in place.
+HI-FNS v0.2.0 uses machine configuration schema 1 with hotjass v0.9.0.
+
+Use **Save input config** and **Load input config** in **Presets**. Version 1 stores editable inputs only. The loader checks the entire document before applying it, then waits for **Run**. An invalid document leaves the current configuration in place.
 
 - [Version 1 JSON Schema](examples/machine-config-v1.schema.json)
 - [Unsolved NEW MACHINE draft](examples/new-machine-draft.json)
@@ -40,13 +42,13 @@ PONTE is the current built-in preset identifier. Version 1 accepts legacy `"orig
 New run records carry `original_preset` from the solved snapshot, using `null` for a custom machine. Older run records and saved sessions without that field use their exact built-in device name to infer the preset. In those older files an exact DANTE name is treated as the legacy built-in identifier.
 
 
-**Run record (JSON)** writes the solved model and calculated quantities. It records model magnitudes and direction flags separately and includes effective beam-component powers. Machine configuration retains the editable signed entries and raw shares. **Load run record (JSON)...** accepts supported older HI-FNS run records, supplies defaults for later fields such as direction flags and beam aperture, and recalculates the point. Keep the original file if you need its historical outputs.
+**Save run record (JSON)** writes the solved model and calculated quantities. It records model magnitudes and direction flags separately and includes effective beam-component powers. Machine configuration retains the editable signed entries and raw shares. **Load and rerun record (JSON)…** accepts supported older HI-FNS run records, supplies defaults for later fields such as direction flags and beam aperture, and recalculates the point. Keep the original file if you need its historical outputs.
 
 Native version 1 rejects unsupported schema versions and missing or extra keys. Local session settings are managed separately.
 
 ## Importing a HOT-JASS file
 
-In HOT-JASS, use **Save JSON**. In HI-FNS, choose the file with **Load config**. The loader recognizes native version 1 and the flat HOT-JASS rail format automatically. It also recognizes partial HOT-JASS files with a plasma key (`R0`, `a`, `B0`, `Ip`, or `ne0`) and a machine, stopping model, heating power, or NBI beamline key. Review the conversion notes and choose **Load config** in the confirmation to apply the inputs. Cancelling leaves the rail and solved results intact. An accepted import waits for **Run** and marks previous results as stale. Use **Save config** to keep an editable HI-FNS copy.
+In HOT-JASS, use **Save JSON**. In HI-FNS, choose the file with **Load input config**. The loader recognizes native version 1 and the flat HOT-JASS rail format automatically. It also recognizes partial HOT-JASS files with a plasma key (`R0`, `a`, `B0`, `Ip`, or `ne0`) and a machine, stopping model, heating power, or NBI beamline key. Review the conversion notes and choose **Load config** in the confirmation to apply the inputs. Cancelling leaves the rail and solved results intact. An accepted import waits for **Run** and marks previous results as stale. Use **Save input config** to keep an editable HI-FNS copy.
 
 | HOT-JASS setting | HI-FNS mapping |
 |---|---|
@@ -67,7 +69,7 @@ Omitted settings use deterministic HOT-JASS NEW MACHINE defaults. A partial HOT-
 
 ## Exporting to HOT-JASS
 
-In **Save config**, select **HOT-JASS JSON** in the file type list. **HI-FNS JSON** is the default each time. Choose a destination and review the conversion notes before pressing **Save config** in the confirmation. Open the exported file with **Read JSON** in HOT-JASS. The export captures the editable rail, including unsolved drafts and supported inactive values. Saving leaves the rail and any solved snapshot available as before and does not start a calculation.
+In **Save input config**, select **HOT-JASS JSON** in the file type list. **HI-FNS JSON** is the default each time. Choose a destination and review the conversion notes before pressing **Save config** in the confirmation. Open the exported file with **Read JSON** in HOT-JASS. The export captures the editable rail, including unsolved drafts and supported inactive values. Saving leaves the rail and any solved snapshot available as before and does not start a calculation.
 
 The file uses the flat HOT-JASS rail format and the units and model labels in the table above. It records the machine name and both beamlines. Blank table cells use the empty string. Web sliders require numeric values, so a blank slider uses the HI-FNS model default and the review lists that substitution. HOT-JASS interprets blank cells using its own defaults and **Start** checks. For example, an inactive beam with blank energy uses 80 keV on the web. If a resulting web default differs from the HI-FNS staged model, the review reports it.
 

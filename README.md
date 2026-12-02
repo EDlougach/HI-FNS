@@ -1,12 +1,12 @@
 # HI-FNS
 
-**0.2.0 development** · Latest release **0.1.0** · hotjass **0.9.0** · machine configuration schema **1**
+**Application v0.2.0 release candidate** · hotjass **0.9.0** · machine configuration schema **1**
 
 HI-FNS is a Linux desktop application for exploratory tokamak plasma and neutral beam injection (NBI) studies. Use it to compare operating points, scan central electron density, and examine how changes to heating, geometry, fuel composition, and loss assumptions affect a reduced plasma model.
 
 The application solves a coupled or independent zero-dimensional electron and ion power balance, with optional radial profiles. It models two NBI beamlines with H/D/T species, multiple energy components, finite apertures and vertical inclination. Diagnostics cover capture and shine-through, prompt and delayed orbit loss, charge exchange, deposition, fast-ion slowing down, fusion and neutron rates, and current decomposition. The model also includes auxiliary heating, energy-confinement scalings, electron–ion exchange, alpha heating, and simplified rotation.
 
-HI-FNS and HOT-JASS use the same `hotjass` physics library. HI-FNS pins the library to **v0.9.0**. A HOT-JASS checkout is needed only for the comparative benchmark. [HOT-JASS web application](https://github.com/EDlougach/HOT-JASS) · [hotjass physics manual](https://github.com/EDlougach/hotjass/blob/v0.9.0/User_Manual.md)
+HI-FNS and HOT-JASS use the same `hotjass` physics library. HI-FNS pins the library to **v0.9.0**. The comparative tests use a HOT-JASS checkout. The desktop launcher runs independently. [HOT-JASS web application](https://github.com/EDlougach/HOT-JASS) · [hotjass physics manual](https://github.com/EDlougach/hotjass/blob/v0.9.0/User_Manual.md)
 
 ## Install and launch on Linux
 
@@ -41,13 +41,15 @@ After installation, run the last command to start the application directly witho
 1. A fresh launch opens an unsolved **NEW MACHINE** draft. Enter the missing geometry, field, current, density, and fixed confinement times, then supply heating inputs and press **Run**.
 2. To start from representative machine inputs instead, select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV**. Selecting a preset resets its inputs and starts a calculation.
 3. Use **Operating point** for the central-density diagnostics and **Scan** for the density sweep. After changing inputs, press **Run** and check **Dashboard** and **Assumptions**.
-4. Use **Save config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Run record (JSON)** exports a result and its solved inputs. **Load run record (JSON)...** restores the solved inputs and runs them again. The **Results** tab exports the complete scientific snapshot as [JSON or a CSV ZIP](docs/USER_GUIDE.md#scientific-exports) and provides a separate [HOT-JASS NBI_OUT v1 export](docs/USER_GUIDE.md#hot-jass-nbi_out-v1).
+4. Use **Save input config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load input config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Save run record (JSON)** exports a result and its solved inputs. **Load and rerun record (JSON)…** restores the solved inputs and runs them again. The **Results** tab exports the complete scientific snapshot as [JSON or a CSV ZIP](docs/USER_GUIDE.md#scientific-exports) and provides a separate [HOT-JASS NBI_OUT v1 export](docs/USER_GUIDE.md#hot-jass-nbi_out-v1).
 
 ## Verification and documentation
 
-For v0.1.0, application revision `81aa8e6` matched HOT-JASS at all **126 paired operating points**, with 110 feasible and 16 infeasible points in each application. Input and output mismatch counts and maximum numerical differences were zero. There were 608 matching NaN pairs. Acceptance also covered non-default models, real Tk at 1360 × 880 and 1920 × 1080, and a standalone launcher install. The comparison measures numerical agreement with the shared library. Experimental validation requires comparisons with measured discharges. [Release-candidate report](benchmarks/results/release-candidate.md)
+Stage 9A verified revision `437242d` in a clean Linux checkout. All **126 paired operating points** agreed with HOT-JASS, with 110 feasible and 16 infeasible in each application, zero mismatches and 608 matching NaN pairs. The launcher, 43 headless tests, HOT-JASS configuration exchange and real Tk acceptance at 1360 × 880 and 1920 × 1080 also passed. The parity benchmark establishes software agreement using the shared physics library. Independent experimental validation requires measured discharges. [v0.2.0 release acceptance report](benchmarks/results/release-acceptance-v0.2.0.md)
 
-- [User guide](docs/USER_GUIDE.md) · [Detailed Markdown manual](docs/HI-FNS_User_Manual.md)
+The Results tab includes isotope particle balance, fast-ion energy and pressure moments, residence-based spectra and current integration comparisons. Reconstructed diagnostics carry their assumptions and remain separate from native solver quantities. ASTRA-NBI export is deferred until the receiving specification is available. [Model limitations](docs/MODEL_LIMITATIONS.md)
+
+- [User guide](docs/USER_GUIDE.md) · [Detailed manual (Markdown)](docs/HI-FNS_User_Manual.md) · [PDF manual](docs/HI-FNS_User_Manual.pdf)
 - [Physical models and applicability](docs/MODEL_LIMITATIONS.md)
 - [Machine configuration format, schema, and examples](docs/CONFIGURATION.md)
 - [Permanent numerical benchmark](benchmarks/preset_scan.py) · [Tk acceptance suite](benchmarks/release_acceptance.py)

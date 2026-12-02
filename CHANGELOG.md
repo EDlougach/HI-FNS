@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased — HI-FNS 0.2.0
+## 0.2.0 release candidate
+
+Scientific application revision `437242d` passed Stage 9A with hotjass v0.9.0. Native machine configuration schema remains version 1. [Release acceptance](benchmarks/results/release-acceptance-v0.2.0.md)
+
+- Refined result tables, plot labels, Dashboard applicability status and inactive-input guidance. Configuration and solved-result actions have distinct labels. Copy table and scientific exports retain full precision.
 
 - Added unshielded current integrals, signed profile integration residuals, and effective axis q to the Current diagnostic and scientific results.
 
@@ -10,16 +14,18 @@
 
 - Added **Particle Balance** to Results. Scientific JSON and CSV ZIP include isotope and beam particle budgets, reaction rates, gas equivalents and solved diagnostic settings.
 
-- Added **Export NBI_OUT** in Results with the HOT-JASS v1 grid, pressure conventions and fixed-width records. [Format and limitations](docs/USER_GUIDE.md#hot-jass-nbi_out-v1)
+- Added **NBI_OUT v1** in Results with the HOT-JASS v1 grid, pressure conventions and fixed-width records. [Format and limitations](docs/USER_GUIDE.md#hot-jass-nbi_out-v1)
 
 - Added the **Results** tab with scalar, native-grid profile, beam and provenance tables. Scientific JSON and CSV ZIP exports preserve the solved snapshot, including scan data and reasons for unavailable values. [Scientific results and exports](docs/HI-FNS_User_Manual.md#scientific-results)
 
-- Added HOT-JASS JSON as a Save config option with a conversion review. Native schema 1 remains the default. [Export details](docs/CONFIGURATION.md#exporting-to-hot-jass)
+- Added HOT-JASS JSON as a **Save input config** option with a conversion review. Native schema 1 remains the default. [Export details](docs/CONFIGURATION.md#exporting-to-hot-jass)
 
-- Added HOT-JASS input JSON import through Load config, with conversion review and schema 1 validation. [Import details](docs/CONFIGURATION.md)
+- Added HOT-JASS input JSON import through **Load input config**, with conversion review and schema 1 validation. [Import details](docs/CONFIGURATION.md)
 
 - Grouped shared controls under Models and added a common NBI stopping selector. Legacy mixed models remain usable and switching them to one model requires confirmation.
 - Renamed the built-in DANTE preset to PONTE to match HOT-JASS. Its physical inputs are unchanged. Legacy files remain readable. [Configuration compatibility](docs/CONFIGURATION.md)
+
+- Deferred the ASTRA-NBI adapter pending the receiving specification.
 
 ## 0.1.0
 

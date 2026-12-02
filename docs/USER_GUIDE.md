@@ -1,4 +1,6 @@
-# HI-FNS user guide
+# HI-FNS v0.2.0 user guide
+
+Physics library hotjass v0.9.0 · Machine configuration schema 1
 
 ## Start a calculation
 
@@ -12,7 +14,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 
 | Section | Inputs and conventions |
 |---|---|
-| **Presets** | **NEW MACHINE**, six presets, **Machine name**, **Load config**, and **Save config**. |
+| **Presets** | **NEW MACHINE**, six presets, **Machine name**, **Load input config**, and **Save input config**. |
 | **Plasma** | Enter R₀ and a in m with 0 < a < R₀, elongation, triangularity, effective charge, and centre-post radius. A nonpositive centre-post entry uses R₀ − a. Set signed B₀ in T and Iₚ in MA. Positive means counter-clockwise viewed from above. Enter central density and scan bounds in m⁻³. |
 | **Assumed q0** | In **Plasma**, q0 is a dimensionless input to orbit and current evaluation. Its range is 0.3 to 20. |
 | **Plasma profiles and fuel** | **profile-corrected 0-D** uses on-axis density and the entered peaking exponents for density and temperature. A negative ion-temperature exponent uses the electron exponent. Flat mode treats the profiles as uniform. H/D/T fractions refer to thermal fuel. With H present, the sum must be within 0.0001 of one. A positive D/T-only sum is normalized. Assumptions and Summary report the effective mix. |
@@ -30,12 +32,13 @@ Dimmed entries retain their values when a selected model or zero source power ma
 
 | View | Tab | Use |
 |---|---|---|
-| Operating point | **Dashboard** | Feasibility, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
+| Operating point | **Dashboard** | Numerical feasibility, thermal fit applicability, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
 | Operating point | **Deposition** | Full-energy beam-axis attenuation preview, radial confined birth, volume-integrated residence spectrum, and **Beam geometry**. |
 | Operating point | **Power flow** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Profiles** | Radial density, temperatures, thermalization, geometry, fusion density, and available CX profiles. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
 | Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions. |
+| Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
 | Operating point | **Assumptions** | Effective settings and normalizations, feasibility details, and applicability warnings. |
 | Operating point | **References** | Citations for the solved models and preset where available. |
 | Scan | **Scan** | Selected quantities against central density over the entered interval. |
@@ -45,18 +48,18 @@ Dimmed entries retain their values when a selected model or zero source power ma
 
 ## Save inputs and results
 
-- **Save config** defaults to **HI-FNS JSON**, an input-only version 1 file that preserves inactive values and draft blanks. Select **HOT-JASS JSON** in the file type list to export editable inputs for the web app. Review any conversion differences before saving. **Load config** also recognizes HOT-JASS **Save JSON** files and shows conversion notes for confirmation. Both formats await **Run**. [Configuration exchange details](CONFIGURATION.md)
-- **Run record (JSON)** exports the last solved result and the model inputs used for it. **Load run record (JSON)...** restores those inputs and runs again. Keep the HI-FNS revision and installed library version with a record you intend to reproduce.
+- **Save input config** defaults to **HI-FNS JSON**, an input-only version 1 file that preserves inactive values and draft blanks. Select **HOT-JASS JSON** in the file type list to export editable inputs for the web app. Review any conversion differences before saving. **Load input config** also recognizes HOT-JASS **Save JSON** files and shows conversion notes for confirmation. Both formats await **Run**. [Configuration exchange details](CONFIGURATION.md)
+- **Save run record (JSON)** exports the last solved result and the model inputs used for it. **Load and rerun record (JSON)…** restores those inputs and runs again. Keep the HI-FNS revision and installed library version with a record you intend to reproduce.
 - **Displayed results are from an earlier input configuration** means the results and exports still refer to the earlier solve. Press **Run** to compute the edited or loaded inputs. [Configuration format and examples](CONFIGURATION.md)
 
 ### Scientific exports
 
-In **Results**, choose **Export JSON** or **Export CSV**. Both export the complete solved snapshot, including other Results views and density scan data when available. They also work for infeasible points with partial results. The export records whether the current rail differs from the solved inputs. Exporting reuses the cached result and current diagnostic.
+In **Results**, choose **Scientific JSON** or **Scientific CSV (ZIP)**. Both export the complete solved snapshot, including other Results views and density scan data when available. They also work for infeasible points with partial results. The export records whether the current rail differs from the solved inputs. Exporting reuses the cached result and current diagnostic. Result-dependent buttons are disabled until a result is available. Tables display floating-point values to seven significant digits. Copy table and scientific exports retain full numerical precision.
 
 - **JSON** stores the independent scientific results schema version under `result.schema_version`. The `result` object includes solved inputs, model identifiers, grids, units, numerical metadata, quantities and masks. Missing and non-finite quantities use `null` with availability and reason fields. `export.inputs_stale` records the stale state.
 - **CSV** writes a single ZIP with `manifest.json` and UTF-8 tables under `tables/`. Scalars, beamlines, components, profiles and multidimensional quantities are grouped by their ordered native dimensions and grid IDs. The manifest contains the original coordinates and integration weights and lists every table, quantity and shape. Each table uses zero-based `index_<dimension>` columns into the native grid. Read `value_json` as a JSON value to preserve precision, text, booleans and nulls. `sample_status` gives the effective sample state, and `mask_json` preserves the explicit per-sample flag. An unavailable whole quantity has one row with `row_kind=unavailable`. Grid locations and quantity normalization identify point samples and integrated values. No resampling occurs.
 
-Use scientific exports for analysis or sharing. **Load run record (JSON)...** uses the separate HI-FNS run-record format.
+Use scientific exports for analysis or sharing. **Load and rerun record (JSON)…** uses the separate HI-FNS run-record format.
 
 ### Particle Balance
 
@@ -94,7 +97,7 @@ Bins include their right edge. The first includes zero, and each component injec
 
 ### HOT-JASS NBI_OUT v1
 
-In **Results**, select **Export NBI_OUT** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.
+In **Results**, select **NBI_OUT v1** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.
 
 The file follows the HOT-JASS fixed-width layout with 15 scalars, one source record per physical beamline and 22 profile columns. The radial grid uses cell centres `ρ = (j − ½)/NA1` and writes `RHO = ρ a √κ` in metres for the prescribed elliptical geometry. The midpoint volume weights are `2 V ρ / NA1`. Source records contain injected power, shine-through, ionized power and losses in watts. Losses include prompt orbit, CX and delayed orbit losses. `TIME` and `NCALL` are zero.
 
@@ -111,7 +114,7 @@ The file follows the HOT-JASS fixed-width layout with 15 scalars, one source rec
 
 `STATUS=0` means the export passed the writer's power-closure check. `STATUS=1` retains the reference warning when the reconstructed residual exceeds 1% of `max(PION, 1 W)`. Coarse grids and deposition cutoffs can both contribute. `STATUS=-3` means the required profiles are absent, as in flat or infeasible cases. The file then contains zero profile values except for `RHO`, and `IBM` is zero, even when HI-FNS has a native flat-mode current diagnostic. Legacy non-finite numeric values retain their fixed-width text representation. For missing component fractions the writer uses the HOT-JASS fallbacks of full capture, zero prompt and delayed orbit loss, and the configured CX fraction. Missing electron and ion heating shares use 0.5 and the complement of the electron share, respectively.
 
-The reconstruction places heating and momentum at the birth radius and ignores the inclination projection in the legacy torque. It estimates fast-ion energy and pressure using a local slowing-down spectrum. The birth-pitch pressure model uses the mean birth pitch and an approximate pitch-scattering moment. The reconstructed heating, energy, current profile integrals and momentum can differ from the native scalar results. Use the scientific JSON or CSV ZIP for authoritative solver quantities and native grids. This export provides HOT-JASS file compatibility. ASTRA-NBI export remains deferred.
+The reconstruction places heating and momentum at the birth radius and ignores the inclination projection in the legacy torque. It estimates fast-ion energy and pressure using a local slowing-down spectrum. The birth-pitch pressure model uses the mean birth pitch and an approximate pitch-scattering moment. The reconstructed heating, energy, current profile integrals and momentum can differ from the native scalar results. Use the scientific JSON or CSV ZIP for authoritative solver quantities and native grids. This export provides HOT-JASS file compatibility. ASTRA-NBI export remains deferred until the receiving specification is available.
 
 To rerun the comparison against the actual HOT-JASS writer, set `HOT_JASS_REFERENCE` if the reference checkout is outside the sibling `HOT-Jass_web` directory.
 

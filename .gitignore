@@ -21,6 +21,10 @@ docs/*
 !docs/USER_GUIDE.md
 !docs/MODEL_LIMITATIONS.md
 !docs/CONFIGURATION.md
+!docs/figures/
+docs/figures/*
+!docs/figures/v0.2.0-dashboard.png
+!docs/figures/v0.2.0-results-spectra.png
 !docs/examples/
 docs/examples/*
 !docs/examples/machine-config-v1.schema.json

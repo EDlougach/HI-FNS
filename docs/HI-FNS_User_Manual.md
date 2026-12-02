@@ -1,5 +1,7 @@
 # About this manual
 
+This edition covers HI-FNS v0.2.0 with hotjass v0.9.0 and machine configuration schema 1.
+
 For the current interface and Linux release workflow, see the [user guide](USER_GUIDE.md).
 
 This manual explains how to start and use the HI-FNS desktop application, how
@@ -80,7 +82,7 @@ dependency. The shell launcher invokes pip on each launch. To start directly fro
    models and warnings, then **Power flow** for the NBI power budget. Use
    **Deposition**, **Profiles**, and **Fusion** to inspect how inputs produce
    the reported values.
-7. **Export a reproducible record.** Use **Run record (JSON)** to save the
+7. **Export a reproducible record.** Use **Save run record (JSON)** to save the
    inputs and result metadata. Use **Summary PNG** or **Summary PDF** for a
    compact figure sheet.
 
@@ -138,12 +140,12 @@ the thermal fuel mix and are not the fast-ion fractions.
 
 Operating point mode shows these tabs:
 
-- **Dashboard** -- feasibility, electron and ion temperatures, densities,
+- **Dashboard** -- numerical feasibility, thermal fit applicability, electron and ion temperatures, densities,
   beam power and loss budget, heating split, fusion, neutron rate, \(Q\),
   beta, rotation, and selected device checks.
 - **Deposition** -- top-down beam geometry; neutral survival and birth rate
-  along the chord; fast-ion birth versus normalized radius; and steady-state
-  slowing-down distributions.
+  along the chord; fast-ion birth versus normalized radius; and the volume-integrated
+  residence-based particle energy spectrum.
 - **Power flow** -- NBI power-flow audit as a combined view, waterfall,
   Sankey diagram, or pie chart.
 - **Profiles** -- density and temperature profiles, cross-section,
@@ -151,9 +153,9 @@ Operating point mode shows these tabs:
   fusion power density.
 - **Current** -- signed beam-driven and bootstrap current, the inductive
   remainder, and profiles for the prescribed current model.
-- **Results** -- scientific tables and full-snapshot exports.
 - **Fusion** -- breakdown of thermal, beam-target, and beam-beam D-T and D-D
   fusion power.
+- **Results** -- scientific tables and full-snapshot exports.
 - **Assumptions** -- active models, input-derived checks, warnings, and
   infeasibility explanations.
 - **References** -- citations for the currently active models, plus links to
@@ -161,6 +163,8 @@ Operating point mode shows these tabs:
 
 The plot-heavy tabs are built the first time they are opened. Therefore, a tab
 may take a moment to appear the first time; subsequent visits reuse it.
+
+![PONTE Dashboard at 1360 by 880. Numerical feasibility and the thermal fit warning appear on separate rows.](figures/v0.2.0-dashboard.png "PONTE Dashboard with separate feasibility and applicability indicators.")
 
 ### Scientific results
 
@@ -170,14 +174,29 @@ beamline, energy component or species, and **Provenance** shows solved inputs,
 models, grid definitions and numerical residuals. **Particle Balance** shows
 H/D/T inventories, component and beamline ledgers, fusion rates, signed
 fuelling and removal, and diagnostic assumptions. The two particle diagnostic
-inputs are saved with the solved case. See the [Particle Balance guide](USER_GUIDE.md#particle-balance).
+inputs are saved with the solved case. For isotope \(s\), the diagnostic
+reports the signed external demand
+
+$$
+\Gamma_{\mathrm{ext},s}=\frac{N_s}{\tau_p}
++\Gamma_{\mathrm{fusion},s}-\Gamma_{\mathrm{beam},s},
+\qquad \tau_p=k_p\tau_{E,e}.
+$$
+
+Here \(N_s\) is the thermal inventory, and the two rate terms are aggregate
+fusion consumption and surviving beam supply. Negative demand calls for
+additional removal to hold the specified isotope mix. The gas equivalent
+for a positive particle rate \(\Gamma\) is \(\Gamma k_B T_{\mathrm{gas}}/2\)
+in Pa m\(^3\)/s for ideal diatomic gas. This convention estimates no actual
+pump throughput. [Particle Balance guide](USER_GUIDE.md#particle-balance)
+
 For delayed-loss survival,
 select a component and radius to inspect its local speed grid. Quantity details
 give units, reference frames, normalization, applicability and reasons for
-unavailable data. **Copy table** copies the selected table and its metadata.
+unavailable data. **Copy table** copies the selected table and its metadata at full precision. The display rounds floats to seven significant digits.
 
-**Export JSON** saves the complete scientific snapshot with its independent
-schema version. **Export CSV** saves a ZIP with tables grouped by native grid
+**Scientific JSON** saves the complete scientific snapshot with its independent
+schema version. **Scientific CSV (ZIP)** saves a ZIP with tables grouped by native grid
 and dimensions. Its `manifest.json` holds coordinates, integration weights,
 units and provenance. CSV sample indices are zero-based, and `value_json`
 preserves numerical precision. Both formats include available density-scan
@@ -193,8 +212,7 @@ and Results show signed residuals for both bootstrap and assumed total
 current, along with native-grid unshielded current and the effective axis
 safety factor. [Current profile comparisons](USER_GUIDE.md#current-profile-comparisons)
 
-Scan profiles are limited to the data retained by the solver. Use **Run record
-(JSON)** to save a case for later reloading.
+Scan profiles are limited to the data retained by the solver. Use **Save run record (JSON)** to save a case for later reloading.
 
 **Fast Ions** provides native and reconstructed moments in Results, with
 component and beamline tables, native-grid profiles and the solved angular
@@ -205,14 +223,36 @@ guide](USER_GUIDE.md#fast-ions).
 The **Spectra** selection in **Fast Ions** shows particle and stored-energy
 distributions, cumulative quantities and the assumed pitch second moment.
 Scientific JSON and CSV ZIP include binned spectra. Full native residence
-samples are optional and increase file size. See the [spectrum guide](USER_GUIDE.md#fast-ion-spectra).
+samples are optional and increase file size.
 
-**Export NBI_OUT** saves the HOT-JASS v1 compatibility file for the solved
+![PONTE in Results, Fast Ions, Spectra at 1360 by 880. The volume-integrated table shows bin edges, bin contents, per-keV averages and status.](figures/v0.2.0-results-spectra.png "PONTE volume-integrated particle spectrum in Results.")
+
+The reconstructed moments and spectra share the same residence-time samples.
+For component \(j\), the population contribution is
+\(dN_j=S_j\,s_j\,dt\), where \(S_j\) is the power-based confined birth rate and
+\(s_j\) is survival during slowing down. For local moments \(S_j\) is per unit
+volume. Volume integration uses native deposition weights. Energy weights
+give \(dw_j=E_j\,dN_j\), with energy in joules for SI moments. The parallel
+and single-component perpendicular pressures satisfy
+
+$$
+w_{\mathrm{fast}}=p_\perp+\frac{p_\parallel}{2},
+\qquad
+p_{\mathrm{kin}}=\frac{p_\parallel+2p_\perp}{3}.
+$$
+
+The default birth pitch plus scattering assumption estimates a pitch second
+moment. Isotropic and parallel-only choices are also available. Binning
+accumulates particle and energy weights independently without forcing either
+integral to match an authoritative native scalar. Bin averages represent
+weighted contents divided by bin width. See the [spectrum guide](USER_GUIDE.md#fast-ion-spectra).
+
+**NBI_OUT v1** saves the HOT-JASS v1 compatibility file for the solved
 operating point. Choose the grid size and fast-ion pressure convention in the
 export dialog. Reconstructed quantities and placeholders follow the HOT-JASS
 writer and can differ from the native Results tables. See the [NBI_OUT format
 and limitations](USER_GUIDE.md#hot-jass-nbi_out-v1). ASTRA-NBI export remains
-deferred.
+deferred until the receiving specification is available.
 
 ## Scan results
 
@@ -237,11 +277,21 @@ errors are shown in the status line and the corresponding input fields are
 highlighted. A calculation error or an infeasible operating point is reported
 in the interface rather than being presented as a successful result.
 
-The buttons below the result tabs:
+**Save input config** stores current editable inputs, including drafts.
+**Load input config** accepts native or HOT-JASS files and awaits **Run**.
+Native JSON retains both stopping models for legacy mixed configurations.
+HOT-JASS export requires a common stopping model and enabled prompt orbit
+losses. Conversion notes disclose defaults, omissions and normalization.
+See the [configuration guide](CONFIGURATION.md).
 
-- **Summary PNG / Summary PDF** -- export the scan summary figure.
-- **Run record (JSON)** -- export a structured run record.
-- **Load run record (JSON)...** -- load previously exported settings and rerun.
+The solved-output buttons are enabled once a snapshot is available. Editing
+or loading inputs leaves the previous result accessible and marks it stale.
+
+| Action | Purpose |
+| --- | --- |
+| **Summary PNG / Summary PDF** | Save the scan summary figure. |
+| **Save run record (JSON)** | Save the solved inputs and operating point. |
+| **Load and rerun record (JSON)…** | Restore inputs and run again. |
 
 The application also saves its input settings locally between launches in the
 `.hi_jass` folder under the user's home directory (in `settings.json`). Export
@@ -657,7 +707,7 @@ settings.
 Relevant project resources:
 
 - [Project README](../README.md) -- installation and project structure.
-- [Release-candidate report](../benchmarks/results/release-candidate.md) -- numerical verification and desktop acceptance.
+- [v0.2.0 release acceptance](../benchmarks/results/release-acceptance-v0.2.0.md) -- numerical verification and desktop acceptance.
 - [Model applicability](MODEL_LIMITATIONS.md) -- limits of the diagnostics and interpretation.
 - [Machine configuration](CONFIGURATION.md) -- input files and solved run records.
 - [hotjass v0.9.0 Physics Manual](https://github.com/EDlougach/hotjass/blob/v0.9.0/User_Manual.md)
