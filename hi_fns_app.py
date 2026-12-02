@@ -34,7 +34,7 @@ from PIL import Image
 
 from hotjass import physics
 from hotjass_core import HotJassModel
-from hotjass_results import from_hotjass
+from hotjass_results import from_hotjass, thermal_fit_applicability
 from nbi_out_export import export_nbi_out
 from fast_ion_moments import FastIonMomentSettings, bin_fast_ion_spectrum, calculate_fast_ion_moments
 from particle_balance import ParticleBalanceSettings, calculate_particle_balance
@@ -481,7 +481,8 @@ class HIJassApp(ctk.CTk):
     }
 
     DASH_ROWS = [
-        ("Feasibility", "feasibility"),
+        ("Numerical feasibility", "feasibility"),
+        ("Physical applicability", "applicability"),
         ("B0 [T] / Ip [MA] (+CCW)", "field_current"),
         ("tau_E,e / tau_E,i [s]", "tauE"),
         ("Confinement enhancement", "tauE_enhancement"),
@@ -634,9 +635,9 @@ class HIJassApp(ctk.CTk):
             row=3, column=0, columnspan=2, padx=3, sticky="w")
         ctk.CTkEntry(presets.body, textvariable=self.machine_name_var, width=100).grid(
             row=3, column=2, columnspan=2, padx=3, pady=3, sticky="ew")
-        ctk.CTkButton(presets.body, text="Load config", command=self._load_config).grid(
+        ctk.CTkButton(presets.body, text="Load input config", command=self._load_config).grid(
             row=4, column=0, columnspan=2, padx=3, pady=3, sticky="ew")
-        ctk.CTkButton(presets.body, text="Save config", command=self._save_config).grid(
+        ctk.CTkButton(presets.body, text="Save input config", command=self._save_config).grid(
             row=4, column=2, columnspan=2, padx=3, pady=3, sticky="ew")
         row += 1
 
@@ -654,8 +655,12 @@ class HIJassApp(ctk.CTk):
             plasma.body, text="profile-corrected 0-D (central n_e in; <T> + T0 out)",
             variable=self.profile_var,
         ).grid(row=n_plasma_fields + 2, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ctk.CTkLabel(plasma.body, text="Peaking entries apply with profile corrections on.",
+                     anchor="w", wraplength=296, justify="left").grid(
+            row=n_plasma_fields + 3, column=0, columnspan=2, padx=8, sticky="w")
         row += 1
 
+        self.beam_input_notes = []
         beam_defaults = self.MODEL_PRESETS["defaults"]["beam"]
         for beam_index in (0, 1):
             beam = self.model.beams[beam_index]
@@ -692,6 +697,9 @@ class HIJassApp(ctk.CTk):
                          "Positive tilt rises along the beam.", wraplength=296,
                          justify="left", anchor="w").grid(
                 row=r + 1, column=0, columnspan=2, padx=8, pady=(2, 0), sticky="w")
+            note = ctk.CTkLabel(section.body, text="", anchor="w", wraplength=296, justify="left")
+            note.grid(row=r + 2, column=0, columnspan=2, padx=8, sticky="w")
+            self.beam_input_notes.append(note)
             row += 1
 
         models = CollapsibleSection(rail, "Models", expanded=False)
@@ -801,7 +809,7 @@ class HIJassApp(ctk.CTk):
             models.body, text="alpha self-heating (P_a into Te, Ti)", variable=self.alpha_var,
         ).grid(row=26, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         self._add_entries(models.body, "models", [
-            ("f_alpha (confined fraction 0-1)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
+            ("Alpha fraction (0–1, when on)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
         ], start_row=27)
         row += 1
 
@@ -814,6 +822,9 @@ class HIJassApp(ctk.CTk):
             ("ICRH f_e", "icrh_f_e", self.model.plasma.icrh_f_e),
             ("ICRH f_i", "icrh_f_i", self.model.plasma.icrh_f_i),
         ])
+        ctk.CTkLabel(aux.body, text="Heating fractions apply when the source has power.",
+                     anchor="w", wraplength=296, justify="left").grid(
+            row=5, column=0, columnspan=2, padx=8, sticky="w")
         row += 1
 
         diagnostics = CollapsibleSection(rail, "Particle balance diagnostics", expanded=False)
@@ -869,8 +880,8 @@ class HIJassApp(ctk.CTk):
         except ValueError:
             h = float("nan")
         multiplier = f"{1.0 + h:.4g}" if -0.5 <= h <= 1.5 else "—"
-        suffix = " (inactive with fixed confinement)" if fixed else ""
-        self.confinement_multiplier.configure(text=f"H = 1 + h = {multiplier}{suffix}")
+        note = (" (scaling only)" if fixed else "\nTime entries apply only to fixed channels.")
+        self.confinement_multiplier.configure(text=f"H = 1 + h = {multiplier}{note}", justify="left")
 
     def _sync_delayed_loss(self, *_):
         entry = self.entries["plasma.delayed_loss_factor"]
@@ -936,6 +947,9 @@ class HIJassApp(ctk.CTk):
             prefix = f"beam{i}."
             active = powered(prefix + "power_MW")
             manual = getattr(self, f"shine_var_{i}").get() == "Manual"
+            note = ("Beam inputs are inactive at zero power." if not active else
+                    "Manual fraction active." if manual else "Manual fraction applies with Manual stopping.")
+            self.beam_input_notes[i].configure(text=note)
             for key in self.entries:
                 if key.startswith(prefix) and key != prefix + "power_MW":
                     dim(key, active and (manual or key != prefix + "manual_shine_through_fraction"))
@@ -1008,18 +1022,18 @@ class HIJassApp(ctk.CTk):
         )
         export = ctk.CTkFrame(container, fg_color="transparent")
         export.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        ctk.CTkLabel(export, text="Export:").pack(side="left", padx=(4, 8))
-        ctk.CTkButton(export, text="Summary PNG", width=110,
-                      command=lambda: self._export_summary("png")).pack(side="left", padx=4)
-        ctk.CTkButton(export, text="Summary PDF", width=110,
-                      command=lambda: self._export_summary("pdf")).pack(side="left", padx=4)
-        ctk.CTkButton(export, text="Run record (JSON)", width=150,
-                      command=self._export_json).pack(side="left", padx=4)
+        ctk.CTkLabel(export, text="Solved outputs").pack(side="left", padx=(4, 8))
+        self.result_export_buttons = []
+        for label, width, command in (("Summary PNG", 110, lambda: self._export_summary("png")),
+                                      ("Summary PDF", 110, lambda: self._export_summary("pdf")),
+                                      ("Save run record (JSON)", 170, self._export_json)):
+            button = ctk.CTkButton(export, text=label, width=width, command=command, state="disabled")
+            button.pack(side="left", padx=4)
+            self.result_export_buttons.append(button)
 
         run_import = ctk.CTkFrame(container, fg_color="transparent")
         run_import.grid(row=3, column=0, sticky="ew", pady=(4, 0))
-        ctk.CTkLabel(run_import, text="Import:").pack(side="left", padx=(4, 8))
-        ctk.CTkButton(run_import, text="Load run record (JSON)...", width=190,
+        ctk.CTkButton(run_import, text="Load and rerun record (JSON)…", width=225,
                       fg_color="#3b6fb0", hover_color="#2f5a8f",
                       command=self._import_json).pack(side="left", padx=4)
 
@@ -1618,6 +1632,8 @@ class HIJassApp(ctk.CTk):
                 # Results may prepare the diagnostic before Current is shown.
                 self._zoom_dirty_tabs.add("Current")
         self.last_result = result
+        for button in self.result_export_buttons:
+            button.configure(state="normal")
         if self._running_input_state is not None:
             self._solved_input_state = self._running_input_state
             self._running_input_state = None
@@ -1897,6 +1913,17 @@ class HIJassApp(ctk.CTk):
             badge.configure(text="FEASIBLE", text_color="#2f7d32")
         else:
             badge.configure(text="INFEASIBLE", text_color="#c0504d")
+        cfg = result.model._tokamak_config()
+        flags = {thermal_fit_applicability(op, cfg, reaction)[0] for reaction in ("dd", "dt")}
+        if "outside_range" in flags:
+            fit_text, fit_color = "Outside thermal fit range (local ion temperature 0.2–100 keV)", ("#9a6400", "#eab74d")
+        elif flags <= {"within_range", "not_applicable"} and "within_range" in flags:
+            fit_text, fit_color = "Within thermal fit range", ("gray10", "gray90")
+        elif flags == {"not_applicable"}:
+            fit_text, fit_color = "Thermal D–D / D–T fit not applicable", ("gray10", "gray90")
+        else:
+            fit_text, fit_color = "Thermal fit range not assessed", ("gray10", "gray90")
+        self.dash_values["applicability"].configure(text=fit_text, text_color=fit_color)
 
     def _render_powerflow(self, result: Result):
         op = result.op
@@ -2489,7 +2516,7 @@ class HIJassApp(ctk.CTk):
             quantity = total.quantities["population_per_keV"]
             if quantity.values is not None:
                 ax.stairs(np.asarray(quantity.values, dtype=float), edges, baseline=None,
-                          color="black", linewidth=1.5, label="Total")
+                          color="black", linewidth=1.4, linestyle="-.", label="Total")
             if quantity.availability != "available" and ax.patches:
                 ax.text(0.03, 0.97, "Incomplete spectrum", transform=ax.transAxes, va="top", fontsize=8)
         if ax.patches:
@@ -2986,7 +3013,7 @@ class HIJassApp(ctk.CTk):
         plasma = result.model.plasma
         fig = self.sum_fig
         fig.clear()
-        grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 1.65))
+        grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 2.15))
         axes = [fig.add_subplot(grid[row, col]) for row in range(3) for col in range(4)]
         density_axis = scan["n_e"] / 1e20
         theta = np.linspace(0, 2 * np.pi, 400)
@@ -3030,21 +3057,21 @@ class HIJassApp(ctk.CTk):
             draw(ax)
             ax.set_title(title, fontsize=9)
             ax.grid(alpha=0.25)
-            ax.tick_params(labelsize=7)
-            ax.yaxis.get_offset_text().set_fontsize(7)
+            ax.tick_params(labelsize=8)
+            ax.yaxis.get_offset_text().set_fontsize(8)
             if title == "Geometry [m]":
                 ax.set_aspect("equal", adjustable="box")
             elif index >= 8:
                 ax.set_xlabel(r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]", fontsize=7)
             if title in ("Temperature [keV]", "Heating [MW]", r"Species n [$\mathrm{m}^{-3}$]",
                          "Fusion power [MW]", "Times [s]", "Pressure [Pa]", "Losses [MW]", "Neutron rate [1/s]"):
-                ax.legend(fontsize=6, handlelength=1.0, labelspacing=0.25, borderpad=0.25)
+                ax.legend(fontsize=7, handlelength=1.0, labelspacing=0.25, borderpad=0.25)
         details = fig.add_subplot(grid[3, :])
         details.set_axis_off()
-        params = "\n".join(textwrap.fill(line, width=125, subsequent_indent="  ")
+        params = "\n".join(textwrap.fill(line, width=115, subsequent_indent="  ")
                            for line in self._summary_parameters(result).splitlines())
         footer = details.text(0, 0.98, params, transform=details.transAxes,
-                              fontsize=7, va="top", family="monospace", linespacing=1.05)
+                              fontsize=8, va="top", family="monospace", linespacing=1.05)
         # The footer has its own row and must not squeeze the plot columns.
         footer.set_in_layout(False)
         self.sum_canvas.draw_idle()

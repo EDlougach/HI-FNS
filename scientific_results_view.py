@@ -38,6 +38,10 @@ def _text(value):
     return repr(value) if isinstance(value, float) else str(value)
 
 
+def _display(value):
+    return format(value, ".7g") if isinstance(value, float) else _text(value)
+
+
 def _label(id_):
     return id_.split(".", 1)[-1].replace(".", " / ").replace("_", " ")
 
@@ -81,8 +85,8 @@ class ScientificResultsView(ctk.CTkFrame):
         self.copy_button = ctk.CTkButton(toolbar, text="Copy table", width=98, command=self.copy_table)
         self.copy_button.pack(side="right")
         self.export_buttons = {}
-        for format_, label, width in (("csv", "Export CSV", 98), ("json", "Export JSON", 98),
-                                      ("nbi_out", "Export NBI_OUT", 120)):
+        for format_, label, width in (("csv", "Scientific CSV (ZIP)", 130), ("json", "Scientific JSON", 110),
+                                      ("nbi_out", "NBI_OUT v1", 94)):
             button = ctk.CTkButton(toolbar, text=label, width=width, state="disabled",
                                    command=lambda kind=format_: export(kind))
             button.pack(side="right", padx=(0, 5))
@@ -93,8 +97,10 @@ class ScientificResultsView(ctk.CTkFrame):
         header_row = ctk.CTkFrame(self, fg_color="transparent")
         header_row.grid(row=1, column=0, sticky="ew")
         self.include_residence = ctk.BooleanVar(master=self, value=False)
-        ctk.CTkCheckBox(header_row, text="Include native residence samples in export",
-                        variable=self.include_residence).pack(side="right", padx=4)
+        self.residence_export_option = ctk.CTkCheckBox(
+            header_row, text="Include native residence samples in export",
+            variable=self.include_residence, state="disabled")
+        self.residence_export_option.pack(side="right", padx=4)
         self.header = ctk.CTkLabel(header_row, text="Run a calculation to view scientific results.",
                                    anchor="w", wraplength=680, justify="left")
         self.header.pack(side="left", fill="x", expand=True)
@@ -187,6 +193,7 @@ class ScientificResultsView(ctk.CTkFrame):
         self.result = result
         for button in self.export_buttons.values():
             button.configure(state="normal")
+        self.residence_export_option.configure(state="normal")
         state = "Feasible" if result.feasible else "Infeasible"
         if result.applicability == "outside_range":
             state += " · Outside thermal fit range"
@@ -342,7 +349,7 @@ class ScientificResultsView(ctk.CTkFrame):
             index = {**fixed, **dict(zip(varying, indices))}
             values = [_at(c.values, c.dimensions, index) for c in coords]
             status = _at(q.sample_status, q.dimensions, index) if q.sample_status is not None else "available"
-            row = (str(sample + 1), *map(_text, values), _text(_at(q.values, q.dimensions, index)), status)
+            row = (str(sample + 1), *values, _at(q.values, q.dimensions, index), status)
             if scan_mask is not None:
                 row += (str(scan_mask[index["scan_density"]]),)
             rows.append(row)
@@ -362,15 +369,15 @@ class ScientificResultsView(ctk.CTkFrame):
         index = self.entity.current()
         if group == "Assumptions":
             rows = (
-                ("Particle confinement multiplier", _text(balance.settings.confinement_multiplier)),
-                ("Gas-equivalent temperature [K]", _text(balance.settings.gas_temperature_K)),
-                ("Effective confinement time [s]", _text(balance.confinement_time.values)),
+                ("Particle confinement multiplier", balance.settings.confinement_multiplier),
+                ("Gas-equivalent temperature [K]", balance.settings.gas_temperature_K),
+                ("Effective confinement time [s]", balance.confinement_time.values),
                 ("Exhaust", "Effective net plasma loss, including recycling"),
                 ("Removal", "Additional isotope removal needed to hold the solved mix"),
                 ("Gas conversion", "Ideal diatomic equivalent; actual pump throughput is unavailable"),
                 ("Fusion products", "D–D triton production reported separately; retention unspecified"),
             )
-            details = [tuple(zip(("Property", "Value"), row)) for row in rows]
+            details = [tuple(zip(("Property", "Value"), map(_text, row))) for row in rows]
             details[2] = self._metadata(balance.confinement_time)
             return ("Property", "Value"), rows, details
 
@@ -384,7 +391,7 @@ class ScientificResultsView(ctk.CTkFrame):
         order = ("inventory", "surviving_supply", "fusion_consumption", "effective_exhaust", "external_demand",
                  "fuelling", "additional_removal")
         keys = dict.fromkeys((*[key for key in order if key in quantities], *quantities))
-        rows = [(labels.get(key, _label(key)), _text(quantities[key].values), quantities[key].unit,
+        rows = [(labels.get(key, _label(key)), quantities[key].values, quantities[key].unit,
                  quantities[key].availability.replace("_", " ")) for key in keys]
         return ("Quantity", "Value", "Unit", "Status"), rows, [self._metadata(quantities[key]) for key in keys]
 
@@ -425,7 +432,7 @@ class ScientificResultsView(ctk.CTkFrame):
             values = [q.values[i] if q.values is not None else None for q in quantities]
             statuses = [q.sample_status[i] if q.sample_status is not None else q.availability for q in quantities]
             bounds = (edges[i],) if cumulative else (edges[i], edges[i+1])
-            rows.append((*(repr(float(bound)) for bound in bounds), *map(_text, values),
+            rows.append((*(float(bound) for bound in bounds), *values,
                          " / ".join(dict.fromkeys(statuses))))
         if not rows:
             return ("Status",), [("No usable energy bins",)], [details]
@@ -460,7 +467,7 @@ class ScientificResultsView(ctk.CTkFrame):
                     if q.sample_status is not None:
                         status = q.sample_status[index]
                 field = key[len(prefix):].replace("_", " ").replace(".", " · ")
-                rows.append((f"{label} · {field}", _text(value), q.unit, status.replace("_", " ")))
+                rows.append((f"{label} · {field}", value, q.unit, status.replace("_", " ")))
                 details.append(self._metadata(q))
         return ("Quantity", "Value", "Unit", "Status"), rows, details
 
@@ -514,7 +521,7 @@ class ScientificResultsView(ctk.CTkFrame):
                     continue
                 value = q.values if axis is None or q.values is None else q.values[selected]
                 status = q.availability if axis is None or q.sample_status is None else q.sample_status[selected]
-                row = (_label(q.id), _text(value), q.unit, status.replace("_", " "))
+                row = (_label(q.id), value, q.unit, status.replace("_", " "))
                 rows.append((category, *row) if view == "Scalars" else row)
                 details.append(self._metadata(q))
         self.columns, self.rows, self.details = columns, rows, details
@@ -524,11 +531,12 @@ class ScientificResultsView(ctk.CTkFrame):
         for key, name in zip(keys, columns):
             self.table.heading(key, text=name)
             width = {"Category": 125, "Quantity": 260, "Property": 337, "Value": 215,
-                     "Unit": 90, "Status": 129, "Sample": 65, "Reason": 380, "Feasible": 91}.get(name, 205)
+                     "Unit": 160, "Status": 129, "Sample": 65, "Reason": 380, "Feasible": 91}.get(name, 205)
             stretch = name in ("Quantity", "Value", "Reason") or name.startswith("Value [")
-            self.table.column(key, width=width, minwidth=55, stretch=stretch)
+            self.table.column(key, width=width, minwidth=width if name == "Unit" else 55, stretch=stretch)
         for index, row in enumerate(rows):
-            self.table.insert("", "end", iid=str(index), values=row)
+            # Keep the raw row for clipboard export.
+            self.table.insert("", "end", iid=str(index), values=tuple(map(_display, row)))
         self.table.xview_moveto(0)
         self.table.yview_moveto(0)
         self.copy_button.configure(state="normal" if rows else "disabled")

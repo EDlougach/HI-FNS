@@ -241,7 +241,8 @@ def _divide(top, bottom):
     return np.divide(top, bottom, out=np.full(top.shape, np.nan), where=bottom > 0)
 
 
-def _thermal_applicability(op, cfg, reaction):
+def thermal_fit_applicability(op, cfg, reaction):
+    """Assess the thermal fusion fit on the solved temperature support."""
     if not op.feasible:
         return "not_assessed", None
     if cfg.mix_D <= 0.0 or reaction == "dt" and cfg.mix_T <= 0.0:
@@ -833,7 +834,7 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
                 or current.I_p_A != cfg.Ip_MA * 1e6 or current.q0 != max(cfg.q0, 0.05)):
             raise ValueError("CurrentDrive does not align with this operating point, prescribed current and q0")
 
-    dt_flag, dd_flag = (_thermal_applicability(op, cfg, reaction) for reaction in ("dt", "dd"))
+    dt_flag, dd_flag = (thermal_fit_applicability(op, cfg, reaction) for reaction in ("dt", "dd"))
     thermal_flag = next((flag for flag in (dt_flag, dd_flag) if flag[0] == "outside_range"),
                         ("not_assessed", None))
     fields = {
