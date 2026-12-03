@@ -191,8 +191,9 @@ class ScientificResultsView(ctk.CTkFrame):
 
     def set_result(self, result):
         self.result = result
-        for button in self.export_buttons.values():
-            button.configure(state="normal")
+        for format_, button in self.export_buttons.items():
+            available = format_ != "nbi_out" or result.fidelity == "reduced_0.5D"
+            button.configure(state="normal" if available else "disabled")
         self.residence_export_option.configure(state="normal")
         state = "Feasible" if result.feasible else "Infeasible"
         if result.applicability == "outside_range":

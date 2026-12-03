@@ -8,7 +8,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 
 - **NEW MACHINE** starts an unsolved, editable draft. Give it a **Machine name** and fill in the major and minor radii, signed field and current, central density, and fixed electron and ion confinement times if using **Fixed tauE (input)**. Choose the sources of heating and fill the active beam inputs as needed. The draft starts with pure D, zero heating powers, and a generic scan interval.
 - Select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV** to reset the rail to that preset and run it automatically. After changing a value, press either **Run** button to apply the edits.
-- The application restores saved rail inputs at startup. A previously solved, unchanged session can resume its calculation automatically. An unsolved draft awaits **Run**.
+- The application restores saved rail inputs at startup and resets the equilibrium to Reduced 0.5D and both beam apertures to one ray. A previously solved, unchanged session can resume its calculation automatically. An unsolved draft awaits **Run**.
 
 ## Enter and check inputs
 
@@ -20,6 +20,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **Plasma profiles and fuel** | **profile-corrected 0-D** uses on-axis density and the entered peaking exponents for density and temperature. A negative ion-temperature exponent uses the electron exponent. Flat mode treats the profiles as uniform. H/D/T fractions refer to thermal fuel. With H present, the sum must be within 0.0001 of one. A positive D/T-only sum is normalized. Assumptions and Summary report the effective mix. |
 | **NBI-1 / NBI-2** | Each line has H, D, or T species, injected power in MW, full energy in keV, and **E power [%]**, **E/2 power [%]**, and **E/3 power [%]**. Shares must total 100% within 0.01 percentage points and are normalized when expanded. **Injection vs Ip** selects co- or counter-current relative to the signed plasma current. |
 | **Beam geometry** | Enter **Tangent R_t [m]** and **Tangent Z_t [m]**, full aperture width and height in m, and **Vertical tilt [deg]**. Positive tilt rises along travel. Zero width and height select a pencil beam. The **Beam geometry** view shows the axes, schematic envelopes, and representative traced rays. |
+| **Equilibrium** | The first selector in **Models** applies to the operating point. **Reduced 0.5D** is the default. **Analytical Miller** and **Calculated 2D** use BeamPlasma. The density scan uses **Reduced 0.5D**. |
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
 | **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
@@ -28,12 +29,20 @@ The left input rail scrolls independently and its sections collapse. The right s
 
 Dimmed entries retain their values when a selected model or zero source power makes them inactive. A blank source power means off. Legacy files with distinct stopping models show **Mixed (legacy)** and retain both choices even while one beam is off. Choosing a common model for a mixed pair requires confirmation. Validation rejects malformed, non-finite, and out-of-range active inputs with specific messages beside **Run**. Fix those entries and rerun. Infeasibility is a solver outcome reported in **Dashboard** and **Assumptions**. Missing quantities appear as **N/A** or gaps in scan plots. [Model applicability](MODEL_LIMITATIONS.md)
 
+For the BeamPlasma options, install the sibling workspace package into the HI-FNS environment. Run this command from the HI-FNS checkout on Linux.
+
+```sh
+.venv/bin/python -m pip install ../BeamPlasma
+```
+
+**Analytical Miller** uses nested D-shaped surfaces. **Calculated 2D** solves a fixed-boundary equilibrium with a prescribed current-density profile. Both trace each beam energy component through the selected equilibrium, use the existing stopping model at its 10 keV reference temperature, and apply the configured analytical orbit and CX losses. Operating-point profiles use ρ = √(enclosed volume / total volume). Current-drive and bootstrap diagnostics use the selected field and poloidal areas with the reduced Cordey and Sauter formulas.
+
 ## Read the results
 
 | View | Tab | Use |
 |---|---|---|
 | Operating point | **Dashboard** | Numerical feasibility, thermal fit applicability, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
-| Operating point | **Deposition** | Full-energy beam-axis attenuation preview, radial confined birth, volume-integrated residence spectrum, and **Beam geometry**. |
+| Operating point | **Deposition** | Full-energy beam-axis attenuation, radial confined birth, radial electron and ion heating, and volume-integrated residence spectrum. **Beam geometry** contains the tokamak top view. |
 | Operating point | **Power flow** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Profiles** | Radial density, temperatures, thermalization, geometry, fusion density, and available CX profiles. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
@@ -44,13 +53,15 @@ Dimmed entries retain their values when a selected model or zero source power ma
 | Scan | **Scan** | Selected quantities against central density over the entered interval. |
 | Scan | **Summary** | Multi-panel density sweep, geometry, and solved inputs. Export with **Summary PNG** or **Summary PDF**. |
 
+The plot tabs include a poloidal cross-section with a magnetic-axis marker. **Reduced 0.5D** shows the D-shaped boundary. **Analytical Miller** adds normalized poloidal-flux contours. **Calculated 2D** shows signed poloidal flux in Wb/rad with a color scale and flux contours. The **Scan** and **Summary** plots show the Reduced 0.5D boundary used for the density sweep.
+
 **Current** evaluates on first view of a solved result and reuses its cache until a new result is available. The inductive remainder can be negative, and the decomposition uses the prescribed total current.
 
 ## Save inputs and results
 
 - **Save input config** defaults to **HI-FNS JSON**, an input-only version 1 file that preserves inactive values and draft blanks. Select **HOT-JASS JSON** in the file type list to export editable inputs for the web app. Review any conversion differences before saving. **Load input config** also recognizes HOT-JASS **Save JSON** files and shows conversion notes for confirmation. Both formats await **Run**. [Configuration exchange details](CONFIGURATION.md)
 - **Save run record (JSON)** exports the last solved result and the model inputs used for it. **Load and rerun record (JSON)…** restores those inputs and runs again. Keep the HI-FNS revision and installed library version with a record you intend to reproduce.
-- **Displayed results are from an earlier input configuration** means the results and exports still refer to the earlier solve. Press **Run** to compute the edited or loaded inputs. [Configuration format and examples](CONFIGURATION.md)
+- **Inputs changed. Press RUN to update the results.** appears above the active tab when the rail has edits awaiting a calculation. Results and exports refer to the last completed run. [Configuration format and examples](CONFIGURATION.md)
 
 ### Scientific exports
 
@@ -96,6 +107,8 @@ Scientific JSON and CSV ZIP include `extensions.fast_ion_spectra` version 1 for 
 Bins include their right edge. The first includes zero, and each component injection energy is a boundary. Per-keV values are bin averages. Native residence contributions already include quadrature weights, including any contribution at the zero-energy endpoint. The pitch moment is an assumption and does not resolve a pitch distribution. [Fast-ion moments](#fast-ions)
 
 ### HOT-JASS NBI_OUT v1
+
+The legacy NBI_OUT file is available with **Reduced 0.5D**. Use **Scientific JSON** or **Scientific CSV (ZIP)** to export BeamPlasma results with their equilibrium coordinates and weights.
 
 In **Results**, select **NBI_OUT v1** and choose the grid size `NA1` (5–1000, default 100) and **Fast-ion pressure** convention. The default is **Birth pitch + scattering**. The other choices are **Isotropic** and **Anisotropic (parallel)**. Both choices apply to this export of the named solved case. The export reuses its operating point, effective beam components and current diagnostic. If the rail has changed since the solve, confirm the stale-result notice before writing the file. The v1 format has no field for this notice.
 

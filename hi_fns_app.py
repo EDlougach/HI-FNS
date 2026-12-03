@@ -20,6 +20,7 @@ import textwrap
 import traceback
 import webbrowser
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from tkinter import filedialog, messagebox
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ import matplotlib
 import numpy as np
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
+from matplotlib.patches import Polygon
 from matplotlib.sankey import Sankey
 from PIL import Image
 
@@ -71,6 +73,13 @@ CONFINEMENT_MODES = {
     "Kaye NSTX L-mode": ("kaye_nstx_lmode", "kaye_nstx_lmode"),
     "Kaye NSTX H-mode": ("kaye_nstx_hmode", "kaye_nstx_hmode"),
     "IPB98(y,2) ELMy H-mode": ("iter98y2", "iter98y2"),
+}
+
+DEFAULT_EQUILIBRIUM = "Reduced 0.5D"
+EQUILIBRIUM_MODELS = {
+    DEFAULT_EQUILIBRIUM: "reduced_0.5D",
+    "Analytical Miller": "analytical_miller",
+    "Calculated 2D": "calculated_2d",
 }
 
 ORBIT_MODELS = {
@@ -220,6 +229,15 @@ class Result:
     original_preset: str | None = None
     particle_settings: ParticleBalanceSettings = PARTICLE_DEFAULTS
     fast_ion_settings: FastIonMomentSettings = FAST_ION_DEFAULTS
+    equilibrium: str = DEFAULT_EQUILIBRIUM
+
+    @cached_property
+    def poloidal_flux_grid(self):
+        equilibrium = self.model.equilibrium
+        r_min, r_max, z_min, z_max = equilibrium.boundary.bounds
+        r = np.linspace(r_min, r_max, 151)
+        z = np.linspace(z_min, z_max, 151)
+        return r, z, np.ma.masked_invalid(equilibrium.psi(r[None, :], z[:, None]))
 
 
 class CollapsibleSection(ctk.CTkFrame):
@@ -481,6 +499,7 @@ class HIJassApp(ctk.CTk):
     }
 
     DASH_ROWS = [
+        ("Operating-point equilibrium", "equilibrium"),
         ("Numerical feasibility", "feasibility"),
         ("Physical applicability", "applicability"),
         ("B0 [T] / Ip [MA] (+CCW)", "field_current"),
@@ -542,6 +561,7 @@ class HIJassApp(ctk.CTk):
         self._config_revision = 0
         self._running_input_state = None
         self._solved_input_state = None
+        self._initial_input_state = None
 
         saved_scale = self._saved.get("_ui_scale", 1.0)
         self._ui_scale_idx = min(
@@ -581,6 +601,8 @@ class HIJassApp(ctk.CTk):
                 self.status.configure(text="Restored inputs awaiting Run", text_color="#d98b00")
         else:
             self._new_machine()
+        self._initial_input_state = self._input_state()
+        self._refresh_result_input_notice()
 
     def _run_restored_session(self):
         # Loading a config or starting a new draft supersedes the startup inputs.
@@ -704,18 +726,26 @@ class HIJassApp(ctk.CTk):
 
         models = CollapsibleSection(rail, "Models", expanded=False)
         models.grid(row=row, column=0, sticky="ew", pady=4)
-        ctk.CTkLabel(models.body, text="NBI stopping model", anchor="w").grid(
+        ctk.CTkLabel(models.body, text="Equilibrium", anchor="w").grid(
             row=0, column=0, padx=8, pady=4, sticky="w")
+        self.equilibrium_var = ctk.StringVar(value=DEFAULT_EQUILIBRIUM)
+        ctk.CTkOptionMenu(models.body, values=list(EQUILIBRIUM_MODELS), variable=self.equilibrium_var).grid(
+            row=0, column=1, padx=8, pady=4, sticky="ew")
+        ctk.CTkLabel(models.body, text="Operating point only. Scan uses Reduced 0.5D.",
+                     anchor="w", wraplength=296, justify="left").grid(
+            row=1, column=0, columnspan=2, padx=8, sticky="w")
+        ctk.CTkLabel(models.body, text="NBI stopping model", anchor="w").grid(
+            row=2, column=0, padx=8, pady=4, sticky="w")
         self.stopping_model_var = ctk.StringVar()
         self.stopping_selector = ctk.CTkOptionMenu(
             models.body, values=list(SHINE_LABEL_TO_MODEL), variable=self.stopping_model_var,
             command=self._select_stopping_model,
         )
-        self.stopping_selector.grid(row=0, column=1, padx=8, pady=4, sticky="ew")
+        self.stopping_selector.grid(row=2, column=1, padx=8, pady=4, sticky="ew")
         self.mixed_stopping_note = ctk.CTkLabel(models.body, text="", anchor="w", justify="left",
                                                 wraplength=296)
         ctk.CTkLabel(models.body, text="Confinement", anchor="w").grid(
-            row=2, column=0, padx=8, pady=4, sticky="w")
+            row=4, column=0, padx=8, pady=4, sticky="w")
         saved_confinement = self._saved.get("_confinement", "Fixed tauE (input)")
         if saved_confinement not in CONFINEMENT_MODES:
             # A settings.json (or an imported run record) from before a mode
@@ -724,17 +754,17 @@ class HIJassApp(ctk.CTk):
         self.confinement_var = ctk.StringVar(value=saved_confinement)
         ctk.CTkOptionMenu(
             models.body, values=list(CONFINEMENT_MODES), variable=self.confinement_var,
-        ).grid(row=3, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        ).grid(row=5, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
         self._add_entries(models.body, "plasma", [
             ("tauE,e [s]", "tauE_e", self._saved.get("plasma.tauE_e", 0.15)),
             ("tauE,i [s]", "tauE_i", self._saved.get("plasma.tauE_i", 0.15)),
-        ], start_row=4)
+        ], start_row=6)
         self._add_entries(models.body, "plasma", [
             ("Confinement enhancement h", "tauE_enhancement",
              self.MODEL_PRESETS["defaults"]["plasma"]["tauE_enhancement"]),
-        ], start_row=6)
+        ], start_row=8)
         self.confinement_multiplier = ctk.CTkLabel(models.body, anchor="w", text="")
-        self.confinement_multiplier.grid(row=7, column=0, columnspan=2, padx=8, sticky="w")
+        self.confinement_multiplier.grid(row=9, column=0, columnspan=2, padx=8, sticky="w")
         enhancement_entry = self.entries["plasma.tauE_enhancement"]
         self._enhancement_text_color = enhancement_entry.cget("text_color")
         enhancement_entry.cget("textvariable").trace_add("write", self._sync_confinement_enhancement)
@@ -743,30 +773,30 @@ class HIJassApp(ctk.CTk):
         self.orbit_var = ctk.BooleanVar(value=self._saved.get("_orbit_loss", True))
         ctk.CTkCheckBox(
             models.body, text="First-orbit loss (direction set per NBI)", variable=self.orbit_var,
-        ).grid(row=8, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=10, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         ctk.CTkLabel(models.body, text="Orbit model", anchor="w").grid(
-            row=9, column=0, padx=8, pady=4, sticky="w")
+            row=11, column=0, padx=8, pady=4, sticky="w")
         self.orbit_model_var = ctk.StringVar(
             value=self._saved.get("_orbit_model", "ST orbits - pitch-resolved"))
         ctk.CTkOptionMenu(
             models.body, values=list(ORBIT_MODELS), variable=self.orbit_model_var,
-        ).grid(row=10, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        ).grid(row=12, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
         defaults = self.MODEL_PRESETS["defaults"]["plasma"]
         self._add_entries(models.body, "plasma", [
             ("Delayed orbit loss k", "delayed_loss_factor", defaults["delayed_loss_factor"]),
-        ], start_row=11)
+        ], start_row=13)
         self.delayed_loss_note = ctk.CTkLabel(models.body, anchor="w", text="")
-        self.delayed_loss_note.grid(row=12, column=0, columnspan=2, padx=8, sticky="w")
+        self.delayed_loss_note.grid(row=14, column=0, columnspan=2, padx=8, sticky="w")
         self._delayed_loss_text_color = self.entries["plasma.delayed_loss_factor"].cget("text_color")
         self.orbit_var.trace_add("write", self._sync_delayed_loss)
         self._sync_delayed_loss()
         ctk.CTkLabel(models.body, text="CX-loss model", anchor="w").grid(
-            row=13, column=0, padx=8, pady=4, sticky="w")
+            row=15, column=0, padx=8, pady=4, sticky="w")
         self.cx_model_var = ctk.StringVar(
             value=self._saved.get("_cx_model", "Manual fraction"))
         ctk.CTkOptionMenu(
             models.body, values=list(CX_MODELS), variable=self.cx_model_var,
-        ).grid(row=14, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        ).grid(row=16, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
         self._add_entries(models.body, "models", [
             ("CX loss fraction (0-1)", "cx_loss_fraction",
              self._saved.get("models.cx_loss_fraction", 0.1)),
@@ -774,43 +804,43 @@ class HIJassApp(ctk.CTk):
              self._saved.get("models.cx_n0_over_ne", 1.0e-5)),
             ("CX: n0_LCFS/ne (penetration)", "cx_n0_lcfs_over_ne",
              self._saved.get("models.cx_n0_lcfs_over_ne", 0.02)),
-        ], start_row=15)
+        ], start_row=17)
         ctk.CTkLabel(models.body, text="Rotation model", anchor="w").grid(
-            row=18, column=0, padx=8, pady=4, sticky="w")
+            row=20, column=0, padx=8, pady=4, sticky="w")
         self.rotation_model_var = ctk.StringVar(
             value=self._saved.get("_rotation_model", "Off"))
         ctk.CTkOptionMenu(
             models.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
-        ).grid(row=19, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        ).grid(row=21, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
         self._add_entries(models.body, "models", [
             ("v_phi manual [m/s] (+=co)", "manual_v_phi_m_s",
              self._saved.get("models.manual_v_phi_m_s", 0.0)),
             ("tau_phi / tauE,i (mom. balance)", "tau_phi_over_tauEi",
              self._saved.get("models.tau_phi_over_tauEi", 1.0)),
-        ], start_row=20)
+        ], start_row=22)
         self.beam_beam_var = ctk.BooleanVar(value=self._saved.get("_beam_beam", False))
         ctk.CTkCheckBox(
             models.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
-        ).grid(row=22, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=24, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         self.cm_energy_var = ctk.BooleanVar(
             value=self._saved.get("_cm_energy_correction", defaults["cm_energy_correction"]))
         ctk.CTkCheckBox(
             models.body, text="Centre-of-mass beam cross-sections", variable=self.cm_energy_var,
-        ).grid(row=23, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=25, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         ctk.CTkLabel(models.body, text="D–T / D–D beam-target and enabled beam–beam fusion",
                      wraplength=306, justify="left", anchor="w").grid(
-            row=24, column=0, columnspan=2, padx=8, sticky="w")
+            row=26, column=0, columnspan=2, padx=8, sticky="w")
         self.equip_var = ctk.BooleanVar(value=self._saved.get("_equipartition", True))
         ctk.CTkCheckBox(
             models.body, text="e-i equipartition (couple Te, Ti)", variable=self.equip_var,
-        ).grid(row=25, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=27, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         self.alpha_var = ctk.BooleanVar(value=self._saved.get("_alpha_heating", False))
         ctk.CTkCheckBox(
             models.body, text="alpha self-heating (P_a into Te, Ti)", variable=self.alpha_var,
-        ).grid(row=26, column=0, columnspan=2, padx=8, pady=4, sticky="w")
+        ).grid(row=28, column=0, columnspan=2, padx=8, pady=4, sticky="w")
         self._add_entries(models.body, "models", [
             ("Alpha fraction (0–1, when on)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
-        ], start_row=27)
+        ], start_row=29)
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -902,7 +932,7 @@ class HIJassApp(ctk.CTk):
         else:
             self.stopping_model_var.set("Mixed (legacy)")
             self.mixed_stopping_note.configure(text=f"NBI-1: {first}   ·   NBI-2: {second}")
-            self.mixed_stopping_note.grid(row=1, column=0, columnspan=2, padx=8, sticky="w")
+            self.mixed_stopping_note.grid(row=3, column=0, columnspan=2, padx=8, sticky="w")
 
     def _select_stopping_model(self, label):
         first, second = self.shine_var_0.get(), self.shine_var_1.get()
@@ -959,12 +989,12 @@ class HIJassApp(ctk.CTk):
         container = ctk.CTkFrame(self, fg_color="transparent")
         container.grid(row=0, column=1, sticky="nsew", padx=(6, 10), pady=10)
         container.grid_columnconfigure(0, weight=1)
-        container.grid_rowconfigure(0, weight=1)
+        container.grid_rowconfigure(1, weight=1)
 
         self.tv_op = ctk.CTkTabview(container)
         self.tv_scan = ctk.CTkTabview(container)
         for tv in (self.tv_op, self.tv_scan):
-            tv.grid(row=0, column=0, sticky="nsew")
+            tv.grid(row=1, column=0, sticky="nsew")
 
         for name in ("Dashboard", "Deposition", "Power flow", "Profiles", "Current",
                      "Fusion", "Results", "Assumptions", "References"):
@@ -1017,8 +1047,9 @@ class HIJassApp(ctk.CTk):
         # "incoming"/injected quantities, e.g. the power-flow waterfall's
         # P_inj bar) so it reads as a different kind of action at a glance.
         self.result_input_notice = ctk.CTkLabel(
-            container, text="Displayed results are from an earlier input configuration",
-            text_color=("#9a6400", "#eab74d"), anchor="w",
+            container, text="Inputs changed. Press RUN to update the results.",
+            fg_color=("#ffe3a3", "#614000"), text_color=("#422800", "#fff1c8"),
+            font=ctk.CTkFont(size=14, weight="bold"), height=36, corner_radius=6,
         )
         export = ctk.CTkFrame(container, fg_color="transparent")
         export.grid(row=2, column=0, sticky="ew", pady=(6, 0))
@@ -1285,11 +1316,11 @@ class HIJassApp(ctk.CTk):
         self.mode = mode
         if mode == "Scan":
             self.tv_op.grid_forget()
-            self.tv_scan.grid(row=0, column=0, sticky="nsew")
+            self.tv_scan.grid(row=1, column=0, sticky="nsew")
             self._on_result_tab_shown(self.tv_scan.get())
         else:
             self.tv_scan.grid_forget()
-            self.tv_op.grid(row=0, column=0, sticky="nsew")
+            self.tv_op.grid(row=1, column=0, sticky="nsew")
             self._on_result_tab_shown(self.tv_op.get())
 
     # ------------------------------------------------------------ ui scale
@@ -1571,30 +1602,44 @@ class HIJassApp(ctk.CTk):
         self._snapshot_inputs()
         self._running_input_state = self._input_state()
         self._running = True
+        self._refresh_result_input_notice()
         self.status.configure(text="Running…", text_color="gray")
         self._configure_run_buttons(state="disabled", text="⏳  Running…",
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker,
                          args=(model, self.active_device, self.mode, self._original_preset, particle_settings,
-                               self._fast_ion_settings()),
+                               self._fast_ion_settings(), self.equilibrium_var.get()),
                          daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
-    def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings):
+    def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings,
+                equilibrium=DEFAULT_EQUILIBRIUM):
         try:
+            if equilibrium == DEFAULT_EQUILIBRIUM:
+                point_model = model
+            else:
+                try:
+                    from beamplasma.operating_point import EquilibriumModel
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "Install the BeamPlasma workspace package in the HI-FNS environment "
+                        "to run this equilibrium model."
+                    ) from exc
+                point_model = EquilibriumModel(model, EQUILIBRIUM_MODELS[equilibrium])
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
             # Their balance gives the delayed loss without a second solve.
             delayed = scan["P_useful"] - (scan["P_e"] + scan["P_i"])
             scan["P_delayed"] = np.where(np.abs(delayed) < 1e-12, 0.0, delayed)
             scan["P_lost_total"] = scan["P_lost"] + scan["P_delayed"]
-            op = model.operating_point()
-            summary = model.summary()
+            op = point_model.operating_point()
+            summary = model.summary() if point_model is model else point_model.point_summary(op)
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
-                volume_m3=model.plasma_volume(), model=model, device=device, mode=mode,
+                volume_m3=point_model.plasma_volume(), model=point_model, device=device, mode=mode,
                 original_preset=original_preset, particle_settings=particle_settings, fast_ion_settings=fast_ion_settings,
+                equilibrium=equilibrium,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1754,6 +1799,7 @@ class HIJassApp(ctk.CTk):
         ]
 
     def _render_dashboard(self, result: Result):
+        self.dash_values["equilibrium"].configure(text=result.equilibrium)
         op = result.op
         mw = 1.0e-6
         total_injected = op.P_NB_total_w
@@ -1937,18 +1983,24 @@ class HIJassApp(ctk.CTk):
         fig = self.pf_fig
         fig.clear()
         if not op.feasible or not self._available(*v.values()):
-            self._unavailable_plot(fig.add_subplot(111), "Stationary power balance")
+            grid = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+            self._unavailable_plot(fig.add_subplot(grid[0, 0]), "Stationary power balance")
+            self._draw_plasma_cross_section(fig.add_subplot(grid[0, 1]), result)
             self.pf_canvas.draw_idle()
             return
         v = {key: power * mw for key, power in v.items()}
-        drawers = {"waterfall": self._pf_waterfall, "sankey": self._pf_sankey, "pie": self._pf_pie}
         if view == "all":
-            gs = fig.add_gridspec(2, 2)
-            self._pf_waterfall(fig.add_subplot(gs[0, 0]), v)
-            self._pf_pie(fig.add_subplot(gs[0, 1]), v)
-            self._pf_sankey(fig.add_subplot(gs[1, :]), v)
+            grid = fig.add_gridspec(2, 3, width_ratios=(1, 1, 0.7))
+            geometry = grid[:, 2]
+            self._pf_waterfall(fig.add_subplot(grid[0, 0]), v)
+            self._pf_pie(fig.add_subplot(grid[0, 1]), v)
+            self._pf_sankey(fig.add_subplot(grid[1, :2]), v)
         else:
-            drawers.get(view, self._pf_waterfall)(fig.add_subplot(111), v)
+            grid = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+            geometry = grid[0, 1]
+            drawers = {"waterfall": self._pf_waterfall, "sankey": self._pf_sankey, "pie": self._pf_pie}
+            drawers.get(view, self._pf_waterfall)(fig.add_subplot(grid[0, 0]), v)
+        self._draw_plasma_cross_section(fig.add_subplot(geometry), result)
         closure = v["P_inj"] - sum(v[key] for key in ("shine", "orbit", "cx", "delayed", "P_e", "P_i"))
         birth_closure = v["P_use"] - sum(v[key] for key in ("delayed", "P_e", "P_i"))
         fig.suptitle(f"NBI power-flow audit   (injected / birth closure errors "
@@ -2075,7 +2127,9 @@ class HIJassApp(ctk.CTk):
             reason = ("infeasible operating point" if not result.op.feasible
                       else "required radial profiles unavailable")
             self.current_readout.configure(text=disclaimer)
-            self._unavailable_plot(fig.add_subplot(111), f"Current evaluation ({reason})")
+            grid = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+            self._unavailable_plot(fig.add_subplot(grid[0, 0]), f"Current evaluation ({reason})")
+            self._draw_plasma_cross_section(fig.add_subplot(grid[0, 1]), result)
             self.current_canvas.draw_idle()
             return
 
@@ -2122,14 +2176,18 @@ class HIJassApp(ctk.CTk):
         configured_q = quantities["plasma.assumed_q0_input"].values
         axis_q = quantities["current.effective_axis_q"].values
         q_line = f"Assumed q: configured axis {configured_q:.4g} · effective axis {axis_q:.4g} · estimated edge {current.q_edge:.4g}"
-        if current.q0 > current.q_cyl:
+        if result.equilibrium != DEFAULT_EQUILIBRIUM:
+            q_line = f"Equilibrium q: near-axis {axis_q:.4g} · at ψₙ=0.95 {current.q_edge:.4g}"
+        elif current.q0 > current.q_cyl:
             q_line += " · profile exponent clamped to zero"
         lines.append(q_line)
         if not model.plasma.profile_averaging:
             lines.append("Flat 0-D plasma. Bootstrap current is zero.")
         self.current_readout.configure(text="\n".join(lines))
 
-        ax_j, ax_q, ax_i = fig.subplots(1, 3, width_ratios=(2.25, 1.55, 1.15))
+        grid = fig.add_gridspec(1, 4, width_ratios=(2.25, 1.55, 1.15, 1.25))
+        ax_j, ax_q, ax_i = (fig.add_subplot(grid[0, col]) for col in range(3))
+        self._draw_plasma_cross_section(fig.add_subplot(grid[0, 3]), result)
         ax_j.plot(rho, np.asarray(quantities["current.assumed_total_density"].values) * ma, color="0.48", ls="--",
                   label="assumed total")
         ax_j.plot(rho, nb, color="#3fa7a7", label="shielded NBI")
@@ -2146,7 +2204,9 @@ class HIJassApp(ctk.CTk):
                     ncol=2, frameon=False)
 
         ax_q.plot(rho, current.q, color="#3b6fb0")
-        ax_q.set(title="Assumed q and collisionality", xlabel=r"$\rho$", ylabel=r"$q$")
+        title = ("Assumed q and collisionality" if result.equilibrium == DEFAULT_EQUILIBRIUM
+                 else "Equilibrium q and collisionality")
+        ax_q.set(title=title, xlabel=r"$\rho$", ylabel=r"$q$")
         ax_q.yaxis.label.set_color("#3b6fb0")
         collisionality = np.asarray(current.nu_star_e)
         interior = (rho > 0.0) & (rho < 1.0) & (collisionality > 0.0) & np.isfinite(collisionality)
@@ -2186,7 +2246,10 @@ class HIJassApp(ctk.CTk):
             (op.pf_bb_dd_w, "D-D beam-beam", "#4bacc6"),
         ]
         pf_total = op.pf_total_w
-        ax = fig.add_subplot(111)
+        fig.set_layout_engine("constrained")
+        grid = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+        ax = fig.add_subplot(grid[0, 0])
+        self._draw_plasma_cross_section(fig.add_subplot(grid[0, 1]), result)
         if not op.feasible or not self._available(pf_total, *(w for w, _, _ in wedges)):
             self._unavailable_plot(ax, "Fusion results")
             self.fusion_canvas.draw_idle()
@@ -2209,7 +2272,6 @@ class HIJassApp(ctk.CTk):
         ax.set_title(
             f"$P_{{fus}}$ = {pf_tot_mw:.3g} MW   (Q={self._fmt(q_val)},  "
             f"$Y_n$={self._fmt(op.neutron_rate_s)} s$^{{-1}}$)", fontsize=10)
-        fig.tight_layout()
         self.fusion_canvas.draw_idle()
 
     # --------------------------------------------------------- deposition tab
@@ -2262,7 +2324,7 @@ class HIJassApp(ctk.CTk):
             plasma.elongation, plasma.triangularity, plasma.orbit_model,
             beam.co_current, plasma.enable_orbit_loss)
 
-    def _deposition_power_bins(self, op, beam, index, volume_m3, edges):
+    def _deposition_power_bins(self, op, beam, index, volume_m3, edges, fraction=None):
         """Integrate one energy component's solver births into MW per display bin."""
         stages = self._component_power_stages(op, beam, index)
         if stages is None:
@@ -2282,14 +2344,59 @@ class HIJassApp(ctk.CTk):
             return None
         energy_j = beam.beam_energy_keV * 1e3 * physics.E_CHARGE
         power_per_rho = births * energy_j * (2.0 * volume_m3 * rho) / 1e6
+        if fraction is not None:
+            power_per_rho *= fraction
         # Insert bin edges into the piecewise-linear integrand before integrating.
         grid = np.union1d(rho, edges)
         values = np.interp(grid, rho, power_per_rho)
         cumulative = np.r_[0.0, np.cumsum(0.5 * (values[1:] + values[:-1]) * np.diff(grid))]
         power_mw = np.diff(cumulative[np.searchsorted(grid, edges)])
-        if not np.isclose(power_mw.sum(), expected_mw, rtol=1e-6, atol=0.0):
+        if fraction is None and not np.isclose(power_mw.sum(), expected_mw, rtol=1e-6, atol=0.0):
             return None
         return power_mw
+
+    @staticmethod
+    def _plot_smoothed_bins(ax, edges, contents, **style):
+        """Smooth bin contents locally and draw a line with the same integral."""
+        edges = np.asarray(edges, dtype=float)
+        kernel = np.array([1, 4, 6, 4, 1]) / 16
+        smoothed = np.convolve(np.pad(contents, 2, mode="symmetric"), kernel, mode="valid")
+        centres = (edges[:-1] + edges[1:]) / 2
+        x = np.r_[edges[0], centres, edges[-1]]
+        y = smoothed / np.diff(edges)
+        y = np.r_[y[0], y, y[-1]]
+        integral = np.sum((y[:-1] + y[1:]) * np.diff(x) / 2)
+        if integral > 0:
+            y *= np.sum(contents) / integral
+        ax.plot(x, y, **style)
+
+    def _nbi_heating_bins(self, result, components, edges, channel):
+        """Reconstruct spatial heating from births and match the solved channel total."""
+        op = result.op
+        if not op.feasible:
+            return None
+        partition, losses, watts = ((op.Le, op.beam_dl_eps_e_profiles, op.P_e_w) if channel == "e"
+                                    else (op.Li, op.beam_dl_eps_i_profiles, op.P_i_w))
+        heating = np.zeros(len(edges) - 1)
+        if watts == 0:
+            return heating
+        for index, (_, beam) in enumerate(components):
+            if beam.power_MW <= 0:
+                continue
+            if index >= len(partition):
+                return None
+            fraction = partition[index]
+            if index < len(losses):
+                loss = np.asarray(losses[index])
+                if loss.shape != np.shape(op.deposition_rho):
+                    return None
+                fraction = np.maximum(fraction - loss, 0)
+            bins = self._deposition_power_bins(op, beam, index, result.volume_m3, edges, fraction)
+            if bins is None or not np.all(np.isfinite(bins)):
+                return None
+            heating += bins
+        power = heating.sum()
+        return heating * (watts * 1e-6 / power) if power > 0 else None
 
     @staticmethod
     def _draw_beam_top(ax, result, chords, colors):
@@ -2356,12 +2463,53 @@ class HIJassApp(ctk.CTk):
         ax.grid(alpha=0.2)
 
     @staticmethod
+    def _draw_plasma_cross_section(ax, result, *, scan=False):
+        """Draw the poloidal geometry for the model that produced the plot."""
+        model = result.model
+        selection = DEFAULT_EQUILIBRIUM if scan else result.equilibrium
+        if selection == DEFAULT_EQUILIBRIUM:
+            p = model.plasma
+            theta = np.linspace(0, 2 * np.pi, 400)
+            alpha = np.arcsin(np.clip(p.triangularity, -0.999, 0.999))
+            r = p.major_radius + p.minor_radius * np.cos(theta + alpha * np.sin(theta))
+            z = p.elongation * p.minor_radius * np.sin(theta)
+        else:
+            equilibrium = model.equilibrium
+            r, z = equilibrium.boundary.contour()
+            if selection == "Calculated 2D":
+                r_grid, z_grid, psi = result.poloidal_flux_grid
+                limits = sorted((equilibrium.psi_axis, equilibrium.psi_edge))
+                mesh = ax.pcolormesh(r_grid, z_grid, psi, shading="auto", cmap="viridis",
+                                     vmin=limits[0], vmax=limits[1], rasterized=True, gid="psi-colormap")
+                mesh.set_clip_path(Polygon(np.column_stack((r, z)), transform=ax.transData))
+                colorbar = ax.figure.colorbar(mesh, ax=ax, location="bottom", shrink=0.9, pad=0.08)
+                colorbar.set_label(r"$\psi$ [Wb/rad]", fontsize=8)
+                colorbar.ax.tick_params(labelsize=7)
+                colorbar.ax.set_gid("plasma-flux-colorbar")
+            contour_color = "white" if selection == "Calculated 2D" else "#397d9c"
+            for level in (0.2, 0.4, 0.6, 0.8):
+                ax.plot(*equilibrium.surface(np.sqrt(level)), color=contour_color, lw=0.9,
+                        alpha=0.85, gid="psi-contour")
+        axis = (p.major_radius, 0.0) if selection == DEFAULT_EQUILIBRIUM else equilibrium.axis
+        ax.plot(*axis, marker="X", ms=10, markeredgewidth=1.2, color="#d62728",
+                markeredgecolor="white", zorder=5, gid="magnetic-axis", label="Magnetic axis")
+        ax.plot(r, z, color="#263b4a", lw=1.3, label="_nolegend_", gid="plasma-boundary", zorder=3)
+        title = selection + (r" · $\psi_N$ contours" if selection == "Analytical Miller" else "")
+        ax.set(title=title, xlabel="R [m]", ylabel="Z [m]", aspect="equal")
+        ax.title.set_fontsize(9)
+        ax.xaxis.label.set_fontsize(8)
+        ax.yaxis.label.set_fontsize(8)
+        ax.tick_params(labelsize=7)
+        ax.grid(alpha=0.15)
+        ax.set_gid("plasma-cross-section")
+
+    @staticmethod
     def _draw_beam_poloidal(ax, result, chords, colors):
         p = result.model.plasma
         R0, a = p.major_radius, p.minor_radius
         theta = np.linspace(0.0, 2.0 * np.pi, 240)
-        # The shared chord tracer uses the elliptical cross-section.
-        ax.plot(R0 + a * np.cos(theta), p.elongation * a * np.sin(theta), color="0.6", lw=1.0)
+        model = result.model
+        HIJassApp._draw_plasma_cross_section(ax, result)
         post = p.centrepost_radius if p.centrepost_radius > 0.0 else R0 - a
         ax.axvline(post, color="0.65", ls=":", lw=0.8)
         for i, (beam, chord) in enumerate(zip(result.model.beams, chords), 1):
@@ -2378,9 +2526,12 @@ class HIJassApp(ctk.CTk):
                         color=color, alpha=0.16, lw=0.8)
                 du, dv, _ = physics.beam_ray_bundle(width, height, a)
                 ray_R, ray_Z = Rt + du, Zt + dv / cos_tilt
-                _, _, _, hit = physics.tangential_chords(
-                    R0, a, p.elongation, ray_R, ray_Z, R_centrepost_m=post,
-                    n_samples=11, vertical_angle_deg=tilt)
+                if result.equilibrium == DEFAULT_EQUILIBRIUM:
+                    _, _, _, hit = physics.tangential_chords(
+                        R0, a, p.elongation, ray_R, ray_Z, R_centrepost_m=post,
+                        n_samples=11, vertical_angle_deg=tilt)
+                else:
+                    hit = model.beam_aperture_hits(i - 1)
                 ax.scatter(ray_R[hit], ray_Z[hit], s=7, color=color, alpha=0.65, linewidths=0)
                 ax.scatter(ray_R[~hit], ray_Z[~hit], s=12, facecolors="none", edgecolors=color, linewidths=0.6)
             if chord is not None:
@@ -2391,8 +2542,11 @@ class HIJassApp(ctk.CTk):
                     ax.annotate("", xy=(rad[i1], z[i1]), xytext=(rad[i0], z[i0]),
                                 arrowprops=dict(arrowstyle="-|>", color=color, lw=1.1))
         ax.set_aspect("equal", adjustable="box")
-        ax.set(title="Poloidal view and tangency plane", xlabel="R [m]\n"
-               "Shading: aperture envelope · Filled / hollow dots: traced ray hits / misses", ylabel="Z [m]")
+        ax.set_title(f"Poloidal view · {ax.get_title()}")
+        xlabel = "R [m]\nFilled / hollow dots: traced ray hits / misses"
+        if result.equilibrium == DEFAULT_EQUILIBRIUM:
+            xlabel += " · Elliptical tracing"
+        ax.set_xlabel(xlabel)
         ax.title.set_fontsize(10)
         ax.xaxis.label.set_fontsize(8)
         ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.20), frameon=False, fontsize=8)
@@ -2406,7 +2560,9 @@ class HIJassApp(ctk.CTk):
         fig.clear()
         Te = op.Te_keV if self._available(op.Te_keV) else 10.0
         colors = ["tab:blue", "tab:orange", "tab:green", "tab:red"]
-        chords = [self._beam_chord_samples(b, plasma, Te) for b in model.beams]
+        chords = ([model.beam_axis(i) for i in range(len(model.beams))]
+                  if result.equilibrium != DEFAULT_EQUILIBRIUM else
+                  [self._beam_chord_samples(b, plasma, Te) for b in model.beams])
         components = model.beam_components()
         line_losses = self._beamline_loss_fractions(self._beamline_power_stages(result))
 
@@ -2418,11 +2574,12 @@ class HIJassApp(ctk.CTk):
             fig.suptitle("Beam axes and aperture geometry", fontsize=11)
             self.dep_canvas.draw_idle()
             return
-        fig.set_layout_engine("none")
-        self._draw_beam_top(fig.add_subplot(221), result, chords, colors)
+        fig.set_layout_engine("constrained")
+        grid = fig.add_gridspec(2, 3, width_ratios=(1, 1, 0.7))
+        self._draw_plasma_cross_section(fig.add_subplot(grid[:, 2]), result)
 
         # (2) attenuation + birth rate along the beam ---------------------
-        ax = fig.add_subplot(222)
+        ax = fig.add_subplot(grid[0, 0])
         ax2 = ax.twinx()
         shine_lines = []
         for i, ch in enumerate(chords):
@@ -2433,11 +2590,19 @@ class HIJassApp(ctk.CTk):
             if ch is None or beam.power_MW <= 0.0 or beam.energy_fractions[0] == 0.0:
                 continue
             c = colors[i % len(colors)]
-            ax.plot(ch["s"], ch["survival"], color=c, lw=1.6,
-                    label=f"NBI-{i + 1} survival")
-            b = ch["birth"]
-            ax2.plot(ch["s"], b / (b.max() if b.max() > 0 else 1.0), color=c,
-                     lw=1.2, ls=":", label=f"NBI-{i + 1} birth rate")
+            distance = ch["s"]
+            steps = np.diff(distance)
+            gaps = np.flatnonzero(steps > 2.5 * np.median(steps)) + 1 if steps.size else []
+            birth = ch["birth"]
+            peak = np.max(birth, initial=0.0)
+            for segment, (x, survival, source) in enumerate(zip(
+                np.split(distance, gaps), np.split(ch["survival"], gaps), np.split(birth, gaps),
+            )):
+                ax.plot(x, survival, color=c, lw=1.6,
+                        label=f"NBI-{i + 1} survival" if segment == 0 else None)
+                smoothed = np.convolve(np.pad(source, 1, mode="edge"), [0.2, 0.6, 0.2], mode="valid")
+                ax2.plot(x, smoothed / (peak if peak > 0 else 1.0), color=c, lw=1.2, ls=":",
+                         label=f"NBI-{i + 1} birth rate" if segment == 0 else None)
         ax.set_xlabel("distance along beam from plasma entry [m]")
         ax.set_ylabel(r"neutral survival $I(s)/I_0$")
         ax.set_ylim(0.0, 1.03)
@@ -2455,10 +2620,9 @@ class HIJassApp(ctk.CTk):
                     bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.9))
 
         # (3) confined fast-ion birth power on the solver's flux surfaces
-        ax = fig.add_subplot(223)
+        ax = fig.add_subplot(grid[1, 0])
         edges = np.linspace(0.0, 1.0, 26)
-        widths = np.diff(edges)
-        total = np.zeros_like(widths)
+        total = np.zeros(len(edges) - 1)
         notes = []
         plotted = 0
         unavailable = False
@@ -2476,7 +2640,7 @@ class HIJassApp(ctk.CTk):
                 notes.append(f"NBI-{i + 1}: zero deposited power")
                 continue
             c = colors[i % len(colors)]
-            ax.stairs(power_mw / widths, edges, color=c, lw=1.3, label=f"NBI-{i + 1}")
+            self._plot_smoothed_bins(ax, edges, power_mw, color=c, lw=1.3, label=f"NBI-{i + 1}")
             total += power_mw
             plotted += 1
             for beam, bins in rows:
@@ -2487,18 +2651,34 @@ class HIJassApp(ctk.CTk):
                     ax.axvline(rc, color=c, ls="--", lw=1.0, alpha=0.75,
                                label=f"NBI-{i + 1} {beam.beam_energy_keV:g} keV cutoff")
         if plotted > 1 and not unavailable:
-            ax.stairs(total / widths, edges, color="k", lw=2.0, label="total")
+            self._plot_smoothed_bins(ax, edges, total, color="k", lw=2.0, label="total")
         if notes:
             ax.text(0.03, 0.97, "\n".join(notes), transform=ax.transAxes, va="top", fontsize=8)
-        ax.set_xlabel(r"normalised flux radius $\rho$")
+        radial_label = ("normalised flux radius" if result.equilibrium == DEFAULT_EQUILIBRIUM
+                        else "normalised volume radius")
+        ax.set_xlabel(radial_label + r" $\rho$")
         ax.set_ylabel(r"birth power [MW per unit $\rho$]")
-        ax.set_title("Confined fast-ion birth power (after orbit loss and CX)", fontsize=10)
+        ax.set_title("Confined fast-ion birth power", fontsize=10)
         ax.set_xlim(0.0, 1.0)
         ax.grid(alpha=0.2)
         if plotted:
             ax.legend(fontsize=7, loc="upper right")
 
-        ax = fig.add_subplot(224)
+        heating_ax = fig.add_subplot(grid[0, 1])
+        for channel, label, color in (("e", "Electrons", "#0072b2"), ("i", "Ions", "#d55e00")):
+            heating = self._nbi_heating_bins(result, components, edges, channel)
+            if heating is not None:
+                self._plot_smoothed_bins(heating_ax, edges, heating, color=color,
+                                         label=f"{label} · {heating.sum():.3g} MW")
+        if heating_ax.lines:
+            heating_ax.set(title="NBI heating to electrons and ions", xlabel=radial_label + r" $\rho$",
+                           ylabel=r"Heating [MW per unit $\rho$]", xlim=(0, 1), ylim=(0, None))
+            heating_ax.legend(fontsize=8)
+            heating_ax.grid(alpha=0.2)
+        else:
+            self._unavailable_plot(heating_ax, "NBI heating to electrons and ions")
+
+        ax = fig.add_subplot(grid[1, 1])
         if op.feasible:
             moments = self._fast_ions(result)
             total = bin_fast_ion_spectrum(moments)
@@ -2509,17 +2689,17 @@ class HIJassApp(ctk.CTk):
                 spectrum = bin_fast_ion_spectrum(moments, scope="component", entity=part.id)
                 quantity = spectrum.quantities["population_per_keV"]
                 if quantity.values is not None:
-                    ax.stairs(np.asarray(quantity.values, dtype=float), edges, baseline=None,
+                    self._plot_smoothed_bins(ax, edges, np.asarray(quantity.values, dtype=float) * np.diff(edges),
                               color=colors[i % len(colors)],
                               linestyle={1: "-", 2: "--", 3: ":"}.get(part.energy_harmonic, "-"),
                               label=f"NBI-{i + 1} {part.species} {beam.beam_energy_keV:g} keV")
             quantity = total.quantities["population_per_keV"]
             if quantity.values is not None:
-                ax.stairs(np.asarray(quantity.values, dtype=float), edges, baseline=None,
+                self._plot_smoothed_bins(ax, edges, np.asarray(quantity.values, dtype=float) * np.diff(edges),
                           color="black", linewidth=1.4, linestyle="-.", label="Total")
-            if quantity.availability != "available" and ax.patches:
+            if quantity.availability != "available" and ax.lines:
                 ax.text(0.03, 0.97, "Incomplete spectrum", transform=ax.transAxes, va="top", fontsize=8)
-        if ax.patches:
+        if ax.lines:
             ax.set(xlabel="Energy [keV]", ylabel="Particles / keV", ylim=(0, None))
             survival = " · delayed survival" if moments.numerical.settings["delayed_time_samples"] else ""
             ax.set_title(f"Volume-integrated residence spectrum{survival}", fontsize=9)
@@ -2528,7 +2708,6 @@ class HIJassApp(ctk.CTk):
         else:
             self._unavailable_plot(ax, "Volume-integrated residence spectrum")
 
-        fig.tight_layout()
         self.dep_canvas.draw_idle()
 
     # --------------------------------------------------------- references tab
@@ -2692,6 +2871,8 @@ class HIJassApp(ctk.CTk):
         fig.clear()
         label = self._fast_ion_label(result.fast_ion_settings.angular_model)
         fig.suptitle(f"Reconstructed fast-ion profiles · {label}", fontsize=11)
+        layout = fig.add_gridspec(2, 4, width_ratios=(1, 1, 1, 0.85))
+        self._draw_plasma_cross_section(fig.add_subplot(layout[:, 3]), result)
         grid = moments.grids.get("deposition_rho")
         for index, (key, title, unit, scale) in enumerate((
             ("density", "Fast-ion density", "10¹⁹ m⁻³", 1e19),
@@ -2700,8 +2881,8 @@ class HIJassApp(ctk.CTk):
             ("pressure_parallel", "Parallel pressure", "kPa", 1e3),
             ("pressure_perpendicular", "Perpendicular pressure", "kPa", 1e3),
             ("pressure_kinetic", "Kinetic scalar pressure", "kPa", 1e3),
-        ), start=1):
-            ax = fig.add_subplot(2, 3, index)
+        )):
+            ax = fig.add_subplot(layout[index // 3, index % 3])
             quantity = moments.quantities[f"reconstructed.total.profile.{key}"]
             if grid is None or quantity.values is None:
                 self._unavailable_plot(ax, title)
@@ -2727,7 +2908,9 @@ class HIJassApp(ctk.CTk):
         fig = self.prof_fig
         fig.clear()
         if not op.feasible or not self._available(te_c, ti_c):
-            self._unavailable_plot(fig.add_subplot(111), "Operating-point profiles")
+            grid = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+            self._unavailable_plot(fig.add_subplot(grid[0, 0]), "Operating-point profiles")
+            self._draw_plasma_cross_section(fig.add_subplot(grid[0, 1]), result)
             self.prof_canvas.draw_idle()
             return
         te_profile = model.temperature_profile(rho, te_c)
@@ -2823,15 +3006,7 @@ class HIJassApp(ctk.CTk):
             ax_n0.set_yscale("log")
             ax_n0.grid(alpha=0.3, which="both")
 
-        ax_s = fig.add_subplot(245)
-        theta = np.linspace(0, 2 * np.pi, 400)
-        delta = np.clip(plasma.triangularity, -0.999, 0.999)
-        ax_s.plot(plasma.major_radius + plasma.minor_radius * np.cos(theta + np.arcsin(delta) * np.sin(theta)),
-                  plasma.elongation * plasma.minor_radius * np.sin(theta))
-        ax_s.plot(plasma.major_radius, 0.0, marker="+", color="tab:red", markersize=9, markeredgewidth=1.5)
-        ax_s.set(title="Cross-section", xlabel=r"$R$ [m]", ylabel=r"$Z$ [m]")
-        ax_s.set_aspect("equal", adjustable="box")
-        ax_s.grid(alpha=0.3)
+        self._draw_plasma_cross_section(fig.add_subplot(245), result)
 
         # Use the solver's local D-T and D-D profiles when available.
         ax_pf = fig.add_subplot(246)
@@ -2910,9 +3085,12 @@ class HIJassApp(ctk.CTk):
         keys = self.OBSERVABLES[self.DISPLAY_GROUPS[selected]]
         fig = self.scan_fig
         fig.clear()
+        fig.set_layout_engine("constrained")
         density_axis = self.scan["n_e"] / 1e20
         if len(keys) > 2:
-            axes_list = list(fig.subplots(2, 2, squeeze=False).flat)
+            layout = fig.add_gridspec(2, 3, width_ratios=(1, 1, 0.7))
+            axes_list = [fig.add_subplot(layout[row, col]) for row in range(2) for col in range(2)]
+            geometry = layout[:, 2]
             for ax, key in zip(axes_list, keys):
                 finite = np.isfinite(self.scan[key])
                 ax.plot(density_axis[finite], self.scan[key][finite], marker="o", ms=3,
@@ -2958,7 +3136,9 @@ class HIJassApp(ctk.CTk):
                     ax4.set_xticks([])
                     ax4.set_yticks([])
         else:
-            ax = fig.add_subplot(111)
+            layout = fig.add_gridspec(1, 2, width_ratios=(2, 1))
+            ax = fig.add_subplot(layout[0, 0])
+            geometry = layout[0, 1]
             for key in keys:
                 finite = np.isfinite(self.scan[key])
                 ax.plot(density_axis[finite], self.scan[key][finite], marker="o", ms=3,
@@ -2988,7 +3168,7 @@ class HIJassApp(ctk.CTk):
         if tags:
             suptitle += "\n" + " | ".join(tags)
         fig.suptitle(suptitle, fontsize=10)
-        fig.tight_layout()
+        self._draw_plasma_cross_section(fig.add_subplot(geometry), self.last_result, scan=True)
         self.scan_canvas.draw_idle()
 
         self.scan_text.delete("1.0", "end")
@@ -3010,19 +3190,14 @@ class HIJassApp(ctk.CTk):
 
     def _render_summary(self, result: Result):
         scan = result.scan
-        plasma = result.model.plasma
         fig = self.sum_fig
         fig.clear()
+        fig.suptitle("Density scan · Reduced 0.5D", fontsize=10)
         grid = fig.add_gridspec(4, 4, height_ratios=(1, 1, 1, 2.15))
         axes = [fig.add_subplot(grid[row, col]) for row in range(3) for col in range(4)]
         density_axis = scan["n_e"] / 1e20
-        theta = np.linspace(0, 2 * np.pi, 400)
-        delta = np.clip(plasma.triangularity, -0.999, 0.999)
+        self._draw_plasma_cross_section(axes[0], result, scan=True)
         panels = [
-            ("Geometry [m]", lambda ax: (
-                ax.plot(plasma.major_radius + plasma.minor_radius * np.cos(theta + np.arcsin(delta) * np.sin(theta)),
-                        plasma.elongation * plasma.minor_radius * np.sin(theta)),
-                ax.plot(plasma.major_radius, 0.0, marker="+", color="tab:red", markersize=8))),
             ("Temperature [keV]", lambda ax: (ax.plot(density_axis, scan["Te"], label=r"$T_e$"),
                                               ax.plot(density_axis, scan["Ti"], label=r"$T_i$"))),
             ("Heating [MW]", lambda ax: (ax.plot(density_axis, scan["P_e"], label=r"$P_e$"),
@@ -3053,15 +3228,13 @@ class HIJassApp(ctk.CTk):
                                           ax.plot(density_axis, scan["Pr_fast"], label=r"$p_{fast}$"))),
             ("Toroidal beta [%]", lambda ax: ax.plot(density_axis, scan["beta_T"])),
         ]
-        for index, (ax, (title, draw)) in enumerate(zip(axes, panels)):
+        for index, (ax, (title, draw)) in enumerate(zip(axes[1:], panels), start=1):
             draw(ax)
             ax.set_title(title, fontsize=9)
             ax.grid(alpha=0.25)
             ax.tick_params(labelsize=8)
             ax.yaxis.get_offset_text().set_fontsize(8)
-            if title == "Geometry [m]":
-                ax.set_aspect("equal", adjustable="box")
-            elif index >= 8:
+            if index >= 8:
                 ax.set_xlabel(r"$n_e$ [$10^{20}\,\mathrm{m}^{-3}$]", fontsize=7)
             if title in ("Temperature [keV]", "Heating [MW]", r"Species n [$\mathrm{m}^{-3}$]",
                          "Fusion power [MW]", "Times [s]", "Pressure [Pa]", "Losses [MW]", "Neutron rate [1/s]"):
@@ -3122,6 +3295,7 @@ class HIJassApp(ctk.CTk):
         plasma = model.plasma
         aspect = plasma.major_radius / max(plasma.minor_radius, 1e-6)
         lines = ["ASSUMPTIONS & VALIDITY", "=" * 40, ""]
+        lines.append(f"Operating-point equilibrium: {result.equilibrium}. Density scan: {DEFAULT_EQUILIBRIUM}.")
         lines.append(f"Device: {result.device}    aspect ratio A = R0/a = {aspect:.2f}")
         lines.append(f"B0 = {plasma.bt_sign * plasma.toroidal_field:+.3g} T, "
                      f"Ip = {plasma.ip_sign * plasma.plasma_current / 1e6:+.3g} MA "
@@ -3133,8 +3307,21 @@ class HIJassApp(ctk.CTk):
                                                for b in model.beams))
         lines.append(f"NBI stopping model: {stopping}.")
         lines.append("Traced shine-through is ray-weighted. Manual shine-through prescribes total capture.")
-        lines.append("Aggregate prompt orbit loss uses the beam axis. Consistent ST birth profiles use ray-wise survival.")
+        if result.equilibrium == DEFAULT_EQUILIBRIUM:
+            lines.append("Aggregate prompt orbit loss uses the beam axis. Consistent ST birth profiles use ray-wise survival.")
+        else:
+            lines.append("Radial profiles use ρ = √(enclosed volume / total volume). "
+                         "Prompt loss is weighted over traced births. "
+                         "Stopping uses the existing 10 keV reference temperature.")
+            lines.append("Current uses equilibrium birth pitch, field and poloidal area with reduced Cordey and Sauter formulas.")
         lines.append("The neutral preview traces the full-energy axis chord. Beamline totals use all solver components.")
+        lines.append("The fast-ion residence spectrum uses deterministic slowing-down from each beam energy. "
+                     "The model omits collisional diffusion in speed, which rounds the injection edges and "
+                     "populates a tail above each injection energy. Plot smoothing is for display.")
+        lines.append("Reference estimate for PONTE, Calculated 2D and a 120 keV D beam: "
+                     "the tail e-folding scale is approximately 24 keV. This is a birth-weighted local "
+                     "estimate for that reference case. A Fokker–Planck calculation is needed "
+                     "to predict the broadened spectrum and above-injection population.")
         lines.append(f"Effective normalized thermal H/D/T fractions: {plasma.hydrogen_fraction:.8g} / "
                      f"{plasma.deuterium_fraction:.8g} / {plasma.tritium_fraction:.8g}.")
         if plasma.effective_charge >= physics.Z_IMPURITY:
@@ -3158,7 +3345,9 @@ class HIJassApp(ctk.CTk):
                      + ("   ! above the Greenwald limit" if f_gw > 1.0 else ""))
         lines.append(f"Confinement model: {self._confinement_label(plasma)}")
         lines.append(f"  {self._confinement_enhancement_label(plasma)}. Scaling uses tauE = H x tauE_scaling.")
-        lines.append(f"Assumed q0 = {plasma.q0:.4g} (dimensionless), prescribed for orbit and current evaluation.")
+        q0_use = ("orbit and current evaluation" if result.equilibrium == DEFAULT_EQUILIBRIUM
+                  else "the reduced Pφ loss model and the density scan")
+        lines.append(f"Assumed q0 = {plasma.q0:.4g} (dimensionless), prescribed for {q0_use}.")
         lines.append(f"  tau_Ee_mode = {plasma.tau_Ee_mode}, tau_Ei_mode = {plasma.tau_Ei_mode}")
         if plasma.tau_Ee_mode == "fixed":
             lines.append(f"  fixed tauE,e = {plasma.tauE_e:.4g} s")
@@ -3423,7 +3612,7 @@ class HIJassApp(ctk.CTk):
             f"Delayed orbit {self._delayed_loss_label(p)}    "
             f"P_delayed={self._fmt(op.P_delayed_loss_w if op.feasible else None, scale=1e-6)} MW    "
             f"COM beam cross-sections={'ON' if p.cm_energy_correction else 'off'}\n"
-            f"NBI birth={self._fmt(op.P_useful_w, scale=1e-6)} MW    "
+            f"Central point ({result.equilibrium})    NBI birth={self._fmt(op.P_useful_w, scale=1e-6)} MW    "
             f"net e+i={self._fmt(op.P_e_w + op.P_i_w if op.feasible else None, scale=1e-6)} MW\n"
             f"profile-corrected 0-D={prof_state}\n"
             f"ECRH={p.p_ecrh_MW:.3g} MW (f_e={p.ecrh_f_e:.3g})    "
@@ -3546,6 +3735,7 @@ class HIJassApp(ctk.CTk):
     def _config_controls(self):
         """Map each persistent selector to its rail variable and stable codes."""
         controls = {
+            "equilibrium": ("equilibrium_var", EQUILIBRIUM_MODELS),
             "confinement": ("confinement_var", CONFINEMENT_MODES),
             "orbit_model": ("orbit_model_var", ORBIT_MODELS),
             "cx_model": ("cx_model_var", CX_MODELS),
@@ -3575,15 +3765,17 @@ class HIJassApp(ctk.CTk):
         self._update_dirty_hint()
 
     def _refresh_result_input_notice(self):
-        stale = self.last_result is not None and self._solved_input_state != self._input_state()
-        if stale and not self.result_input_notice.winfo_manager():
-            self.result_input_notice.grid(row=1, column=0, sticky="ew", padx=4)
-        elif not stale and self.result_input_notice.winfo_manager():
+        baseline = self._running_input_state or self._solved_input_state or self._initial_input_state
+        edited = baseline is not None and baseline != self._input_state()
+        if edited and not self.result_input_notice.winfo_manager():
+            self.result_input_notice.grid(row=0, column=0, sticky="ew", padx=4, pady=(0, 6))
+        elif not edited and self.result_input_notice.winfo_manager():
             self.result_input_notice.grid_forget()
-        return stale
+        return edited
 
     def _apply_config_inputs(self, entries, controls, name, preset, fast_ion_settings=FAST_ION_DEFAULTS):
         self._config_revision += 1
+        controls = {"equilibrium": DEFAULT_EQUILIBRIUM, **controls}
         for key, value in entries.items():
             self._set_entry(key, value)
         for key, (attr, _) in self._config_controls().items():
@@ -3698,7 +3890,8 @@ class HIJassApp(ctk.CTk):
         for key, (attr, codes) in self._config_controls().items():
             selected = getattr(self, attr).get()
             value = codes[selected] if codes is not None else selected
-            controls[key] = list(value) if isinstance(value, tuple) else value
+            if key != "equilibrium" or selected != DEFAULT_EQUILIBRIUM:
+                controls[key] = list(value) if isinstance(value, tuple) else value
         document = {
             "type": self.CONFIG_TYPE, "schema_version": self.CONFIG_VERSION,
             "machine_name": self.active_device, "units": self.CONFIG_UNITS,
@@ -3763,9 +3956,10 @@ class HIJassApp(ctk.CTk):
 
         controls = {}
         bindings = self._config_controls()
-        self._require_config_keys(document["controls"], bindings, "controls")
+        required = bindings.keys() - {"equilibrium"}
+        self._require_config_keys(document["controls"], required, "controls", optional=("equilibrium",))
         for key, (_, codes) in bindings.items():
-            value = document["controls"][key]
+            value = document["controls"].get(key, "reduced_0.5D")
             if codes is None:
                 if type(value) is not bool:
                     raise ValueError(f"controls.{key} must be true or false")
@@ -3938,6 +4132,7 @@ class HIJassApp(ctk.CTk):
             "device": result.device,
             "original_preset": result.original_preset,
             "mode": result.mode,
+            "equilibrium": EQUILIBRIUM_MODELS[result.equilibrium],
             "plasma": dataclasses.asdict(model.plasma),
             "beams": [dataclasses.asdict(b) for b in model.beams],
             "beam_components": [
@@ -4052,6 +4247,8 @@ class HIJassApp(ctk.CTk):
                     var.set(label)
                     return
 
+        self.equilibrium_var.set(DEFAULT_EQUILIBRIUM)
+        set_by_label(self.equilibrium_var, EQUILIBRIUM_MODELS, record.get("equilibrium"))
         set_by_label(self.confinement_var, CONFINEMENT_MODES,
                      (plasma_dict.get("tau_Ee_mode", "fixed"), plasma_dict.get("tau_Ei_mode", "fixed")))
         self.orbit_var.set(bool(plasma_dict.get("enable_orbit_loss", False)))
@@ -4105,7 +4302,13 @@ class HIJassApp(ctk.CTk):
     def _load_settings(self) -> dict:
         try:
             saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
-            return saved if isinstance(saved, dict) else {}
+            if not isinstance(saved, dict):
+                return {}
+            saved.pop("_equilibrium", None)
+            for beam in ("beam0", "beam1"):
+                for dimension in ("beam_width_m", "beam_height_m"):
+                    saved.pop(f"{beam}.{dimension}", None)
+            return saved
         except Exception:
             return {}
 
@@ -4128,6 +4331,8 @@ class HIJassApp(ctk.CTk):
         data["_original_preset"] = self._original_preset
         data["_resume_run"] = self._solved_input_state == self._input_state()
         for beam_index in (0, 1):
+            for dimension in ("beam_width_m", "beam_height_m"):
+                data.pop(f"beam{beam_index}.{dimension}", None)
             data[f"beam{beam_index}._shine"] = getattr(self, f"shine_var_{beam_index}").get()
             data[f"beam{beam_index}._dir"] = getattr(self, f"beam_dir_var_{beam_index}").get()
         try:

@@ -164,9 +164,10 @@ def _axis(id_, values, unit, definition, location="nodes", *, source=""):
     return Grid(id_, (id_,), (len(values),), (coordinate,), location)
 
 
-def _radial_axis(id_, rho, volume, area, source):
+def _radial_axis(id_, rho, volume, area, source, surfaces=None):
     rho = np.asarray(rho, dtype=float)
-    grid = _axis(id_, rho.tolist(), "1", ELLIPTICAL_RHO, source=source)
+    definition = ELLIPTICAL_RHO if surfaces is None else "sqrt(enclosed equilibrium volume / total volume)"
+    grid = _axis(id_, rho.tolist(), "1", definition, source=source)
     dr = np.diff(rho)
     trapezoid = (np.r_[dr, 0.0] + np.r_[0.0, dr]) / 2.0
     measures = tuple(
@@ -177,6 +178,14 @@ def _radial_axis(id_, rho, volume, area, source):
             ("poloidal_area", "m^2", area, "effective dA/dρ = (dV/dρ)/(2 π R0)"),
         )
     )
+    if surfaces is not None:
+        enclosed = surfaces.enclosed_poloidal_area
+        da = np.diff(enclosed(rho))
+        area_weights = (np.r_[da, 0.0] + np.r_[0.0, da]) / 2.0
+        measures = (measures[0], IntegrationMeasure(
+            "poloidal_area", "m^2", grid.dimensions, tuple(enclosed.derivative()(rho)),
+            tuple(area_weights), "poloidal area enclosed by equilibrium contours", "shell trapezoid",
+        ))
     return replace(grid, measures=measures)
 
 
@@ -501,7 +510,7 @@ def _beam_balance(data, op, components, delayed, by_line):
                          grid_ids=(axis,))
 
 
-def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag):
+def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag, surfaces=None):
     geo = cfg.geometry
     area = volume / (2.0 * np.pi * geo.major_radius)
     for name, units, value in (
@@ -512,7 +521,11 @@ def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag):
         data.add(f"geometry.{name}" if name != "effective_charge" else "plasma.effective_charge",
                  units, value, "Solved TokamakConfig and TokamakGeometry")
     data.derived("geometry.aspect_ratio", "1", geo.aspect_ratio(), "Reduced R0/a")
-    data.derived("geometry.poloidal_area", "m^2", area, "V / (2 π R0)")
+    if surfaces is None:
+        data.derived("geometry.poloidal_area", "m^2", area, "V / (2 π R0)")
+    else:
+        data.derived("geometry.poloidal_area", "m^2", float(surfaces.enclosed_poloidal_area(1)),
+                     "Area enclosed by the last closed flux surface")
     data.derived("geometry.centrepost_radius", "m",
                  cfg.centrepost_radius_m if cfg.centrepost_radius_m > 0 else geo.major_radius - geo.minor_radius,
                  "Prescribed centre post or automatic R0 − a")
@@ -534,7 +547,10 @@ def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag):
         rho_squared = np.square(grid.coordinates[0].values)
         data.derived(f"geometry.enclosed_volume.{grid_id}", "m^3", volume * rho_squared, "V × ρ²",
                      grid_ids=(grid_id,))
-        data.derived(f"geometry.enclosed_poloidal_area.{grid_id}", "m^2", area * rho_squared, "A × ρ²",
+        enclosed_area = (area * rho_squared if surfaces is None else
+                         surfaces.enclosed_poloidal_area(grid.coordinates[0].values))
+        data.derived(f"geometry.enclosed_poloidal_area.{grid_id}", "m^2", enclosed_area,
+                     "A × ρ²" if surfaces is None else "Area enclosed by each equilibrium contour",
                      grid_ids=(grid_id,))
 
     mix = np.asarray((cfg.mix_H, cfg.mix_D, cfg.mix_T))
@@ -599,7 +615,7 @@ def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag):
                  applicability=flag, applicability_reason=explanation)
 
 
-def _current_results(data, op, current, cfg, by_line, area):
+def _current_results(data, op, current, cfg, by_line, area, surfaces=None):
     reason = op.infeasible_reason if not op.feasible else "No CurrentDrive was supplied for this solved snapshot."
     availability = "infeasible" if not op.feasible else "not_computed"
     component_power = np.asarray(data.quantities["component.nbi_injected"].values)
@@ -624,9 +640,11 @@ def _current_results(data, op, current, cfg, by_line, area):
         elif field == "shielding":
             norm = "Multiplier applied to signed unshielded fast-ion current, including where both currents are zero"
         elif field == "q0":
-            norm = "Axis q parameter supplied to the current model after its minimum floor; see effective_axis_q"
+            norm = ("Axis q parameter supplied to the current model after its minimum floor; see effective_axis_q"
+                    if surfaces is None else "Near-axis limit of the equilibrium safety factor")
         elif field == "q":
-            norm = "Prescribed-current model with cylindrical peaking and an estimated toroidal edge correction"
+            norm = ("Prescribed-current model with cylindrical peaking and an estimated toroidal edge correction"
+                    if surfaces is None else "Magnitude of equilibrium field-line safety factor")
         elif field == "nu_star_e":
             norm = "Electron collisionality evaluated with the assumed q profile and reduced geometry"
         elif field == "I_bs_A":
@@ -641,7 +659,8 @@ def _current_results(data, op, current, cfg, by_line, area):
                  if field == "I_bs_A" and current is not None else None)
     if current is not None:
         rho = np.asarray(current.rho)
-        assumed = current.I_p_A * (1 + current.nu_j) * (1 - rho ** 2) ** current.nu_j / area
+        assumed = (current.I_p_A * (1 + current.nu_j) * (1 - rho ** 2) ** current.nu_j / area
+                   if surfaces is None else surfaces.current_density(rho))
         currents = _sum_groups(np.asarray(current.I_nb_per_beam_A), by_line)
         profiles = _sum_groups(np.asarray(current.j_nb_per_beam), by_line)
         weight = np.asarray(data.grids["current_rho"].measures[1].weights)
@@ -675,7 +694,8 @@ def _current_results(data, op, current, cfg, by_line, area):
         efficiency = _divide(currents * cfg.geometry.major_radius * current.n_line_m3 * 1e-20, power)
     for id_, units, axes, calculate, formula in (
         ("current.assumed_total_density", "A m^-2", ("current_rho",), lambda: assumed,
-         "Prescribed Ip × (1+νj) × (1−ρ²)^νj / effective poloidal area"),
+         "Prescribed Ip × (1+νj) × (1−ρ²)^νj / effective poloidal area" if surfaces is None else
+         "Area derivative of equilibrium current enclosed by each contour"),
         ("current.non_inductive_density", "A m^-2", ("current_rho",),
          lambda: np.asarray(current.j_nb) + current.j_bs, "NBCD + bootstrap"),
         ("current.non_inductive", "A", (), lambda: current.I_nb_A + current.I_bs_A, "NBCD + bootstrap"),
@@ -802,6 +822,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
     Quantities use stable identifiers, for example "power.confined_birth".
     The original hotjass field is recorded on each direct quantity.
     """
+    surfaces = getattr(model, "current_surfaces", None)
+    provider = getattr(model, "provider", None)
     cfg = model._tokamak_config()
     geo = cfg.geometry
     volume = geo.volume()
@@ -827,11 +849,12 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         ("current_rho", current.rho if current is not None else (), "CurrentDrive.rho"),
     ):
         if len(rho):
-            data.grids[name] = _radial_axis(name, rho, volume, area, source)
+            data.grids[name] = _radial_axis(name, rho, volume, area, source, surfaces)
     if current is not None:
         expected = op.rho_profile if len(op.rho_profile) else op.deposition_rho
         if (not op.feasible or not len(expected) or not np.array_equal(current.rho, expected)
-                or current.I_p_A != cfg.Ip_MA * 1e6 or current.q0 != max(cfg.q0, 0.05)):
+                or current.I_p_A != cfg.Ip_MA * 1e6
+                or (surfaces is None and current.q0 != max(cfg.q0, 0.05))):
             raise ValueError("CurrentDrive does not align with this operating point, prescribed current and q0")
 
     dt_flag, dd_flag = (thermal_fit_applicability(op, cfg, reaction) for reaction in ("dt", "dd"))
@@ -844,13 +867,15 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
     }
     _operating_point(data, op, cfg, delayed, fields)
     _profiles(data, op, cfg, delayed, thermal_flag)
-    _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag)
+    _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces)
     _beam_balance(data, op, components, delayed, by_line)
-    _current_results(data, op, current, cfg, by_line, area)
+    _current_results(data, op, current, cfg, by_line, area, surfaces)
     _unavailable(data)
     scan_result = _scan_result(scan)
     return ScientificResult(
-        backend="hotjass", backend_version=__version__, fidelity="reduced_0.5D",
+        backend="hotjass" if provider is None else "beamplasma",
+        backend_version=__version__ if provider is None else model.backend_version,
+        fidelity=provider or "reduced_0.5D",
         run_kind="operating_point" if scan_result is None else "operating_point_with_density_scan",
         coupling="stationary_power_balance_prescribed_geometry", feasible=bool(op.feasible),
         infeasible_reason=op.infeasible_reason, applicability=thermal_flag[0], applicability_reason=thermal_flag[1],
@@ -860,7 +885,9 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "beam_components": [asdict(beam) for _, beam in components],
         }),
         models=_freeze({
-            "geometry": "prescribed_elliptical_geometry",
+            "geometry": provider or "prescribed_elliptical_geometry",
+            **({"slowing_down_contract": "hotjass_0.9.0"} if provider else {}),
+            **({"scan_geometry": "reduced_0.5D"} if scan_result is not None and provider else {}),
             "plasma": "profile_corrected_0D" if cfg.profile_averaging else "flat_0D",
             "electron_confinement": cfg.tau_Ee_mode, "ion_confinement": cfg.tau_Ei_mode,
             "stopping_by_component": {part.id: beam.shine_through_model for part, (_, beam) in zip(parts, components)},
@@ -869,10 +896,13 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "charge_exchange": cfg.cx_model, "rotation": cfg.rotation_model,
             "alpha_feedback": cfg.enable_alpha_heating, "electron_ion_exchange": cfg.enable_equipartition,
             "beam_beam_fusion": cfg.enable_beam_beam, "fusion_cm_energy_correction": cfg.cm_energy_correction,
-            "fast_ion": "local_slowing_down", "current": "cordey_sauter_assumed_current" if current is not None else None,
+            "fast_ion": "local_slowing_down",
+            "current": (None if current is None else "cordey_sauter_equilibrium" if provider else
+                        "cordey_sauter_assumed_current"),
         }),
         numerical=NumericalMetadata(
-            "hotjass stationary balance with reduced geometry",
+            ("hotjass stationary balance with reduced geometry" if provider is None else
+             "BeamPlasma stationary balance with prescribed equilibrium and reduced loss models"),
             settings=_freeze({"profile_points": len(op.rho_profile), "deposition_points": len(op.deposition_rho)}),
             residual_quantity_ids=tuple(key for key in data.quantities if key.startswith("balance.")),
         ),

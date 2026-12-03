@@ -234,6 +234,8 @@ def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
         "Web-only diagnostics use taup_over_tauE=2 and fast_ion_pressure=Isotropic. "
         "These defaults preserve the existing HOT-JASS conversion.",
     ]
+    if controls.get("equilibrium", "reduced_0.5D") != "reduced_0.5D":
+        notes.append("HOT-JASS uses Reduced 0.5D. Save HI-FNS JSON to preserve the equilibrium selection.")
     diagnostics = source.get("diagnostics", {})
     if "particle_balance" in diagnostics:
         notes.append("HI-FNS particle balance settings omitted: use HI-FNS JSON to preserve them.")

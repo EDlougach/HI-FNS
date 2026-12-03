@@ -355,8 +355,10 @@ def calculate_fast_ion_moments(
     Set retain_residence to keep the weighted samples for spectrum binning.
     This leaves the moment arithmetic unchanged.
     """
-    if (result.backend, result.backend_version) != ("hotjass", "0.9.0"):
-        raise ValueError("The reduced residence diagnostic requires a hotjass v0.9.0 snapshot.")
+    compatible = ((result.backend, result.backend_version) == ("hotjass", "0.9.0")
+                  or result.models.get("slowing_down_contract") == "hotjass_0.9.0")
+    if not compatible:
+        raise ValueError("The reduced residence diagnostic requires hotjass 0.9.0 slowing-down data.")
     flat = result.models.get("plasma") == "flat_0D"
     grid = result.grids.get("deposition_rho")
     rho = np.asarray(grid.coordinates[0].values if grid is not None else (), dtype=float)

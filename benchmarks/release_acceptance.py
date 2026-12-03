@@ -327,18 +327,20 @@ def check_layout(test):
         equal_scales(app.dep_fig.axes)
         top, poloidal = app.dep_fig.axes
         assert len(poloidal.collections) >= 4 and len(top.patches) >= 3
-        assert all("tilt" in entry.get_text() for entry in poloidal.get_legend().get_texts())
+        assert all("tilt" in entry.get_text() or entry.get_text() == "Magnetic axis"
+                   for entry in poloidal.get_legend().get_texts())
         test.capture("beam-geometry")
         views._buttons_dict["Deposition"].invoke()
         test.pump()
-        assert "beam axis, full energy" in app.dep_fig.axes[1].get_title()
+        assert any("beam axis, full energy" in ax.get_title() for ax in app.dep_fig.axes)
 
         flow = test.tab("Power flow")
         options = ("all", "waterfall", "sankey", "pie")
         for view in options:
             selector(flow, options)._buttons_dict[view].invoke()
             test.pump()
-            assert len(app.pf_fig.axes) == (3 if view == "all" else 1)
+            assert len(app.pf_fig.axes) == (4 if view == "all" else 2)
+            assert app.pf_fig.axes[-1].get_gid() == "plasma-cross-section"
             assert all("unavailable" not in text.get_text().lower() for ax in app.pf_fig.axes for text in ax.texts)
             if view == "all":
                 test.capture("power-flow")
@@ -826,10 +828,13 @@ def scientific_results(test):
             with patch.object(gui.physics, "thermalization_time", side_effect=AssertionError("unexpected thermalization")):
                 test.tab("Deposition")
                 ax = app.dep_fig.axes[-1]
-                total = next(artist for artist in ax.patches if artist.get_label() == "Total")
+                total = next(line for line in ax.lines if line.get_label() == "Total")
                 expected = gui.bin_fast_ion_spectrum(moments)
-                np.testing.assert_array_equal(total.get_data().values, expected.quantities["population_per_keV"].values)
-                assert len(ax.patches) >= 3 and ax.get_ylabel() == "Particles / keV"
+                edges = expected.grids["energy_edge"].coordinates[0].values
+                population = np.dot(np.diff(edges), expected.quantities["population_per_keV"].values)
+                y = total.get_ydata()
+                assert np.isclose(np.dot(np.diff(total.get_xdata()), (y[:-1] + y[1:]) / 2), population)
+                assert len(ax.lines) >= 3 and ax.get_ylabel() == "Particles / keV"
                 test.tab("Results")
                 switch("Fast Ions")
                 choose(view.primary, "Spectra")
@@ -876,9 +881,11 @@ def scientific_results(test):
             test.tab("Profiles")
             app.profile_view._buttons_dict["Fast Ions"].invoke()
             test.pump()
-            assert len(app.prof_fig.axes) == 6 and all(ax.lines for ax in app.prof_fig.axes)
+            geometry, *profiles = app.prof_fig.axes
+            assert geometry.get_gid() == "plasma-cross-section"
+            assert len(profiles) == 6 and all(ax.lines for ax in profiles)
             assert app.prof_fig._suptitle.get_text().endswith("Parallel only")
-            for ax in app.prof_fig.axes:
+            for ax in profiles:
                 assert list(ax.lines[0].get_xdata()) == first.op.deposition_rho
             test.capture(f"fast-ion-plots-{width}")
             test.tab("Results")
