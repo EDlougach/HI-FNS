@@ -24,7 +24,7 @@ cd HI-FNS
 ./run_hi_fns.sh
 ~~~
 
-The launcher creates `.venv` if missing, activates it, attempts a pip upgrade, installs the requirements, and opens HI-FNS. It invokes pip on each launch. The requirements specify CustomTkinter ≥ 5.2.2, Matplotlib ≥ 3.8, NumPy ≥ 1.26, and the pinned Git dependency. Matplotlib supplies Pillow. [requirements.txt](requirements.txt) · [run_hi_fns.sh](run_hi_fns.sh)
+The launcher creates `.venv` if missing, activates it, attempts a pip upgrade, installs the requirements, and opens HI-FNS. It invokes pip on each launch. The requirements specify CustomTkinter ≥ 5.2.2, Matplotlib ≥ 3.8, NumPy ≥ 1.26, and tagged releases of hotjass and BeamPlasma from their GitHub repositories. Matplotlib supplies Pillow. [requirements.txt](requirements.txt) · [run_hi_fns.sh](run_hi_fns.sh)
 
 For manual setup and launch:
 
@@ -35,6 +35,8 @@ python3 -m venv .venv
 ~~~
 
 After installation, run the last command to start the application directly without the launcher's installation step. For a curated source archive, extract it, enter the extracted directory, and use the same launcher. The archive uses the application's built-in feedback-bar icon.
+
+When developing BeamPlasma alongside HI-FNS, use `.venv/bin/python -m pip install -e ../BeamPlasma` in the same environment. To adopt a new BeamPlasma release for all installs, update its tag in `requirements.txt`.
 
 ## First calculation
 

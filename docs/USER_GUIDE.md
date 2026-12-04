@@ -8,7 +8,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 
 - **NEW MACHINE** starts an unsolved, editable draft. Give it a **Machine name** and fill in the major and minor radii, signed field and current, central density, and fixed electron and ion confinement times if using **Fixed tauE (input)**. Choose the sources of heating and fill the active beam inputs as needed. The draft starts with pure D, zero heating powers, and a generic scan interval.
 - Select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV** to reset the rail to that preset and run it automatically. After changing a value, press either **Run** button to apply the edits.
-- The application restores saved rail inputs at startup and resets the equilibrium to Reduced 0.5D and both beam apertures to one ray. A previously solved, unchanged session can resume its calculation automatically. An unsolved draft awaits **Run**.
+- The application opens on **Beam → Geometry** and restores saved rail inputs at startup and resets the equilibrium to Reduced 0.5D and both beam apertures to one ray. A previously solved, unchanged session can resume its calculation automatically. An unsolved draft awaits **Run**.
 
 ## Enter and check inputs
 
@@ -19,7 +19,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **Assumed q0** | In **Plasma**, q0 is a dimensionless input to orbit and current evaluation. Its range is 0.3 to 20. |
 | **Plasma profiles and fuel** | **profile-corrected 0-D** uses on-axis density and the entered peaking exponents for density and temperature. A negative ion-temperature exponent uses the electron exponent. Flat mode treats the profiles as uniform. H/D/T fractions refer to thermal fuel. With H present, the sum must be within 0.0001 of one. A positive D/T-only sum is normalized. Assumptions and Summary report the effective mix. |
 | **NBI-1 / NBI-2** | Each line has H, D, or T species, injected power in MW, full energy in keV, and **E power [%]**, **E/2 power [%]**, and **E/3 power [%]**. Shares must total 100% within 0.01 percentage points and are normalized when expanded. **Injection vs Ip** selects co- or counter-current relative to the signed plasma current. |
-| **Beam geometry** | Enter **Tangent R_t [m]** and **Tangent Z_t [m]**, full aperture width and height in m, and **Vertical tilt [deg]**. Positive tilt rises along travel. Zero width and height select a pencil beam. The **Beam geometry** view shows the axes, schematic envelopes, and representative traced rays. |
+| **Beam geometry** | Enter **Tangent R_t [m]** and **Tangent Z_t [m]**, full aperture width and height in m, and **Vertical tilt [deg]**. Positive tilt rises along travel. Zero width and height select a pencil beam. The **Beam → Geometry** view shows the axes, schematic envelopes, and representative traced rays. |
 | **Equilibrium** | The first selector in **Models** applies to the operating point. **Reduced 0.5D** is the default. **Analytical Miller** and **Calculated 2D** use BeamPlasma. The density scan uses **Reduced 0.5D**. |
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
@@ -29,11 +29,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 
 Dimmed entries retain their values when a selected model or zero source power makes them inactive. A blank source power means off. Legacy files with distinct stopping models show **Mixed (legacy)** and retain both choices even while one beam is off. Choosing a common model for a mixed pair requires confirmation. Validation rejects malformed, non-finite, and out-of-range active inputs with specific messages beside **Run**. Fix those entries and rerun. Infeasibility is a solver outcome reported in **Dashboard** and **Assumptions**. Missing quantities appear as **N/A** or gaps in scan plots. [Model applicability](MODEL_LIMITATIONS.md)
 
-For the BeamPlasma options, install the sibling workspace package into the HI-FNS environment. Run this command from the HI-FNS checkout on Linux.
-
-```sh
-.venv/bin/python -m pip install ../BeamPlasma
-```
+The standard HI-FNS installation includes the pinned BeamPlasma release from `requirements.txt`.
 
 **Analytical Miller** uses nested D-shaped surfaces. **Calculated 2D** solves a fixed-boundary equilibrium with a prescribed current-density profile. Both trace each beam energy component through the selected equilibrium, use the existing stopping model at its 10 keV reference temperature, and apply the configured analytical orbit and CX losses. Operating-point profiles use ρ = √(enclosed volume / total volume). Current-drive and bootstrap diagnostics use the selected field and poloidal areas with the reduced Cordey and Sauter formulas.
 
@@ -42,18 +38,18 @@ For the BeamPlasma options, install the sibling workspace package into the HI-FN
 | View | Tab | Use |
 |---|---|---|
 | Operating point | **Dashboard** | Numerical feasibility, thermal fit applicability, temperatures, densities, heating and losses, fusion, and neutron rates. Q uses injected NBI power. |
-| Operating point | **Deposition** | Full-energy beam-axis attenuation, radial confined birth, radial electron and ion heating, and volume-integrated residence spectrum. **Beam geometry** contains the tokamak top view. |
-| Operating point | **Power flow** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
-| Operating point | **Profiles** | Radial density, temperatures, thermalization, geometry, fusion density, and available CX profiles. |
+| Operating point | **Beam** | **Geometry** shows the tokamak top view and plasma cross-section. **Deposition and spectra** shows beam-axis attenuation, radial confined birth, electron and ion heating, and the residence spectrum. |
+| Operating point | **Profiles** | Radial electron, fast-ion, and thermal-ion densities, temperatures, and thermalization. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
-| Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions. |
+| Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions, plus radial thermal and beam-target fusion power density. **Neutron source and first wall** shows the neutron source density map, wall loading, and poloidal profiles of normal current and scalar flux. |
+| Operating point | **Power** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
 | Operating point | **Assumptions** | Effective settings and normalizations, feasibility details, and applicability warnings. |
 | Operating point | **References** | Citations for the solved models and preset where available. |
 | Scan | **Scan** | Selected quantities against central density over the entered interval. |
-| Scan | **Summary** | Multi-panel density sweep, geometry, and solved inputs. Export with **Summary PNG** or **Summary PDF**. |
+| Scan | **Summary** | Multi-panel density sweep and solved inputs. Export with **Summary PNG** or **Summary PDF**. |
 
-The plot tabs include a poloidal cross-section with a magnetic-axis marker. **Reduced 0.5D** shows the D-shaped boundary. **Analytical Miller** adds normalized poloidal-flux contours. **Calculated 2D** shows signed poloidal flux in Wb/rad with a color scale and flux contours. The **Scan** and **Summary** plots show the Reduced 0.5D boundary used for the density sweep.
+**Beam → Geometry** shows the poloidal cross-section with a magnetic-axis marker. **Reduced 0.5D** shows the D-shaped boundary. **Analytical Miller** adds normalized poloidal-flux contours. **Calculated 2D** shows signed poloidal flux in Wb/rad with a color scale and flux contours.
 
 **Current** evaluates on first view of a solved result and reuses its cache until a new result is available. The inductive remainder can be negative, and the decomposition uses the prescribed total current.
 
@@ -100,7 +96,7 @@ Scientific JSON and CSV ZIP include the versioned `extensions.fast_ion_moments` 
 
 ### Fast-ion spectra
 
-**Results → Fast Ions → Spectra** offers total, species, beamline and energy-component spectra at native radial nodes or integrated over the plasma volume. Choose particle or stored-energy bin contents and per-keV averages, cumulative values and fractions, or the assumed energy-weighted pitch second moment. **Copy table** includes energy boundaries and source metadata. Empty pitch bins and fractions with zero or unavailable totals are marked unavailable. The Deposition plot shows the volume-integrated particle spectrum for the active components and their total.
+**Results → Fast Ions → Spectra** offers total, species, beamline and energy-component spectra at native radial nodes or integrated over the plasma volume. Choose particle or stored-energy bin contents and per-keV averages, cumulative values and fractions, or the assumed energy-weighted pitch second moment. **Copy table** includes energy boundaries and source metadata. Empty pitch bins and fractions with zero or unavailable totals are marked unavailable. **Beam → Deposition and spectra** shows the volume-integrated particle spectrum for the active components and their total.
 
 Scientific JSON and CSV ZIP include `extensions.fast_ion_spectra` version 1 for every volume-integrated group. When a local radius is selected in Spectra, the same groups at that radius are also included. **Include native residence samples in export** additionally includes all available component, radius and quadrature samples. This option starts off to limit file size. The extension records native time, speed, energy, survival and volume weights, weighted particle and energy contributions, and the assumed pitch moment. CSV uses the `fast_ion_spectra` table scope.
 

@@ -65,7 +65,7 @@ def desktop_model(path, name):
                      if isinstance(node, ast.ClassDef) and node.name == "HIJassApp")
     globals_ = assignments(tree.body)
     scope = {"np": np, "HotJassModel": HotJassModel}
-    for key in ("CONFINEMENT_MODES", "ORBIT_MODELS", "CX_MODELS", "ROTATION_MODELS",
+    for key in ("DEFAULT_EQUILIBRIUM", "CONFINEMENT_MODES", "ORBIT_MODELS", "CX_MODELS", "ROTATION_MODELS",
                 "SHINE_LABEL_TO_MODEL", "BEAM_SHARE_FIELDS", "DEFAULT_BEAM_ENERGY_FRACTIONS"):
         scope[key] = ast.literal_eval(globals_[key])
     load_functions(app_class.body, ("_set_entry", "_apply_preset", "_apply_inputs"), scope, path)
@@ -271,8 +271,15 @@ def compare_machine(desktop, reference, names, rtol, atol):
     b, pb = scan_with_points(web, grid)
 
     inputs = Comparison(0.0, 0.0)
+    desktop_plasma = asdict(hi.plasma)
+    web_plasma = asdict(web.plasma)
+    for scan_bound in ("n_e_min", "n_e_max"):
+        desktop_plasma.pop(scan_bound)
+        web_plasma.pop(scan_bound)
     for name, left, right in (
         ("density", a["n_e_requested"], b["n_e_requested"]),
+        ("PlasmaParams", desktop_plasma, web_plasma),
+        ("BeamParams", [asdict(beam) for beam in hi.beams], [asdict(beam) for beam in web.beams]),
         ("TokamakConfig", asdict(hi._tokamak_config()), asdict(web._tokamak_config())),
         ("BeamSpec", [asdict(beam) for beam in hi._beam_specs()],
          [asdict(beam) for beam in web._beam_specs()]),
@@ -316,7 +323,9 @@ def write_report(path, results):
              f"- HI-FNS commit `{results['hi_fns']['commit']}`",
              f"- HOT-JASS commit `{results['hot_jass']['commit']}`",
              f"- Absolute tolerance {results['atol']:g}, relative tolerance {results['rtol']:g}.",
-             "- Linear 21-point grids use each HI-FNS preset’s scan bounds.",
+             "- Linear 21-point grids use each HI-FNS preset’s scan bounds for both models.",
+             "- Input checks compare all preset plasma and beam parameters except scan bounds, "
+             "which have no HOT-JASS rail fields.",
              "- Fresh web controls for every preset. JET and TCV require automatic centre-post radius and electron–ion exchange on.",
              "- Both application input paths ran headlessly against the same installed library.",
              "- Compared all scan outputs and raw operating-point fields, including profiles and infeasible states. Matching NaNs and same-sign infinities count separately.", "",

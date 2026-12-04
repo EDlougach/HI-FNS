@@ -262,12 +262,17 @@ def export_round_trip(test, reference, label, *, fuel_normalized=False):
     assert dialog.call_count == 1 and dialog.call_args.kwargs == {"exporting": True}, app.status.cget("text")
     notes = "\n".join(dialog.call_args.args[1])
     assert "scan bounds omitted" in notes and "provenance omitted" in notes
-    assert "taup_over_tauE=2" in notes and "Isotropic" in notes
+    assert "taup_over_tauE=2" in notes and "Fast-ion pressure exported as" in notes
     assert app._config_document() == native
     web_data = read_json(path)
     rail = fresh_web(reference)
     assert web_data.keys() == rail["rail_values"]().keys()
     assert web_data["device_name"] == native["machine_name"]
+    assert web_data["fast_ion_pressure"] == {
+        "birth_pitch_scattering": "Birth pitch + scattering",
+        "isotropic": "Isotropic",
+        "parallel_only": "Anisotropic (parallel)",
+    }[app._fast_ion_settings().angular_model]
     rail["apply_rail_values"](web_data)
     web = rail["_build_model"]()
     expected = deepcopy(native)
@@ -361,7 +366,9 @@ def run_export_cases(test, reference):
     native["inputs"]["plasma"]["hydrogen_fraction"] = 0.125
     native["inputs"]["plasma"]["tritium_fraction"] = 0.675
     assert not load(test, file_json(work, "native-custom", native)).called
+    app.fast_ion_angle.set("Isotropic")
     web = export_round_trip(test, reference, "Export signed inclined D/T beams and alpha off")
+    assert web["fast_ion_pressure"] == "Isotropic"
     assert web["B0"] == -2 and web["Ip"] == -0.7 and web["nbi2_vertical_angle"] == -5
     assert web["nbi1_manual_shine_frac"] == 0.08 and web["nbi2_manual_shine_frac"] == 0.19
     assert web["cx_n0_over_ne"] == 0.0007

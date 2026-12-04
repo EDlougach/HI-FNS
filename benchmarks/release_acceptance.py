@@ -25,8 +25,8 @@ from benchmarks import preset_scan
 from hotjass import physics
 
 DIMENSIONS = ((1360, 880), (1920, 1080))
-OP_TABS = ("Dashboard", "Deposition", "Power flow", "Profiles", "Current",
-           "Fusion", "Assumptions", "References")
+OP_TABS = ("Dashboard", "Beam", "Profiles", "Current",
+           "Fusion", "Power", "Assumptions", "References")
 SCAN_TABS = ("Scan", "Summary")
 DRAFT_GEOMETRY = {
     "plasma.major_radius": 1.2, "plasma.minor_radius": .35,
@@ -319,9 +319,9 @@ def check_layout(test):
                     left, right = widgets
                     assert left.winfo_x() + left.winfo_width() <= right.winfo_x(), (beam, row)
         app.rail._parent_canvas.yview_moveto(0)
-        dep = test.tab("Deposition")
-        views = selector(dep, ("Deposition", "Beam geometry"))
-        views._buttons_dict["Beam geometry"].invoke()
+        dep = test.tab("Beam")
+        views = selector(dep, ("Geometry", "Deposition and spectra"))
+        views._buttons_dict["Geometry"].invoke()
         test.pump()
         assert (app.winfo_width(), app.winfo_height()) == (width, height)
         equal_scales(app.dep_fig.axes)
@@ -330,17 +330,16 @@ def check_layout(test):
         assert all("tilt" in entry.get_text() or entry.get_text() == "Magnetic axis"
                    for entry in poloidal.get_legend().get_texts())
         test.capture("beam-geometry")
-        views._buttons_dict["Deposition"].invoke()
+        views._buttons_dict["Deposition and spectra"].invoke()
         test.pump()
         assert any("beam axis, full energy" in ax.get_title() for ax in app.dep_fig.axes)
 
-        flow = test.tab("Power flow")
+        flow = test.tab("Power")
         options = ("all", "waterfall", "sankey", "pie")
         for view in options:
             selector(flow, options)._buttons_dict[view].invoke()
             test.pump()
-            assert len(app.pf_fig.axes) == (4 if view == "all" else 2)
-            assert app.pf_fig.axes[-1].get_gid() == "plasma-cross-section"
+            assert len(app.pf_fig.axes) == (3 if view == "all" else 1)
             assert all("unavailable" not in text.get_text().lower() for ax in app.pf_fig.axes for text in ax.texts)
             if view == "all":
                 test.capture("power-flow")
@@ -356,6 +355,7 @@ def check_layout(test):
 def workflow(test):
     app = test.app
     assert app.active_device == "NEW MACHINE" and not app._running and app.last_result is None
+    assert app.tv_op.get() == "Beam" and app.dep_view_var.get() == "Geometry"
     test.invalid("R0 [m] is required")
     draft_path = test.work / "draft.json"
     test.dialog(app._save_config, "asksaveasfilename", draft_path)
@@ -826,7 +826,9 @@ def scientific_results(test):
             app.geometry(f"{width}x{height}+0+0")
             test.pump()
             with patch.object(gui.physics, "thermalization_time", side_effect=AssertionError("unexpected thermalization")):
-                test.tab("Deposition")
+                test.tab("Beam")
+                app.dep_view_var.set("Deposition and spectra")
+                app._render_deposition(first)
                 ax = app.dep_fig.axes[-1]
                 total = next(line for line in ax.lines if line.get_label() == "Total")
                 expected = gui.bin_fast_ion_spectrum(moments)
@@ -881,8 +883,7 @@ def scientific_results(test):
             test.tab("Profiles")
             app.profile_view._buttons_dict["Fast Ions"].invoke()
             test.pump()
-            geometry, *profiles = app.prof_fig.axes
-            assert geometry.get_gid() == "plasma-cross-section"
+            profiles = app.prof_fig.axes
             assert len(profiles) == 6 and all(ax.lines for ax in profiles)
             assert app.prof_fig._suptitle.get_text().endswith("Parallel only")
             for ax in profiles:

@@ -63,7 +63,7 @@ For blank cells the importer uses HOT-JASS field defaults. A blank member of a f
 
 Omitted settings use deterministic HOT-JASS NEW MACHINE defaults. A partial HOT-JASS file can inherit omitted settings from the session receiving it on the web. HI-FNS uses a density scan from 1.0 × 10¹⁹ to 1.5 × 10²⁰ m⁻³ because the web file contains a single central density. The confirmation lists supplied defaults, unset input fields, unsupported settings, and conversions that can change results.
 
-- The HOT-JASS adapter continues to omit `taup_over_tauE` and `fast_ion_pressure` and to use the HI-FNS diagnostic defaults on import. Additional unrecognized keys are listed in the confirmation.
+- The HOT-JASS adapter maps `fast_ion_pressure` to the HI-FNS angular setting and uses the HI-FNS particle diagnostic defaults on import. Additional unrecognized keys are listed in the confirmation.
 - HI-FNS normalizes the H/D/T fractions for **Run** under its existing validation rules. HOT-JASS passes the entered values to the model. A rounded sum can change results.
 - HI-FNS applies its own active-field validation. An out-of-range inactive value may stay on the rail while the model uses its default. Reactivating that field requires a valid value. HOT-JASS also requires positive heating and blocks **Start** when a powered beam has tangent R greater than R₀ + a. HI-FNS preserves that aim for its missed-beam calculations, subject to the selected stopping model.
 
@@ -79,7 +79,7 @@ The file uses the flat HOT-JASS rail format and the units and model labels in th
 | Mixed stopping or disabled prompt orbit loss | HOT-JASS export is unavailable. The web has one shared stopping model and always enables prompt orbit losses. Use **HI-FNS JSON** to preserve either configuration. |
 | Alpha heating off | After explicit confirmation, HOT-JASS receives `f_alpha=0` with its alpha model enabled. This gave identical operating-point outputs in regression tests with nonzero D–T fusion. The switch and the stored inactive fraction are lost on the return trip. |
 | H/D/T composition | Complete fuel shares use the effective HI-FNS normalized values. The review shows any change from the editable shares. HOT-JASS uses the file values directly. HI-FNS can normalize again on return, with possible floating-point roundoff. Incomplete shares remain blank where unset and may receive web defaults. |
-| Web-only diagnostics | The export sets `taup_over_tauE=2` and `fast_ion_pressure="Isotropic"` so the result does not depend on previous web settings. Custom HI-FNS particle balance settings are omitted with a notice. Use native JSON to preserve them. |
+| Diagnostics | The export maps the selected fast-ion angular setting to HOT-JASS pressure and sets `taup_over_tauE=2`. Custom HI-FNS particle balance settings are omitted with a notice. Use native JSON to preserve them. |
 | Other inactive values and draft limits | Editable numbers are carried across where the web format supports them. The review identifies inactive values for which HI-FNS used a model fallback and any beam tangency beyond R₀ + a that blocks web **Start**. Other HOT-JASS input limits still apply. The web confinement enhancement slider cannot store an inactive value outside −0.5 to 1.5. |
 
 An export can preserve the operating-point solution while losing some information needed to reconstruct the HI-FNS rail. Use native JSON for lossless HI-FNS configuration backups.

@@ -1,4 +1,4 @@
-"""Regression checks for the optional BeamPlasma operating-point route."""
+"""Regression checks for the BeamPlasma operating-point route."""
 
 import queue
 import unittest
@@ -14,13 +14,9 @@ from hi_fns_app import DEFAULT_EQUILIBRIUM, FAST_ION_DEFAULTS, PARTICLE_DEFAULTS
 from hotjass import physics
 from hotjass_results import from_hotjass
 
-try:
-    from beamplasma.operating_point import EquilibriumModel
-except ImportError:
-    EquilibriumModel = None
+from beamplasma.operating_point import EquilibriumModel
 
 
-@unittest.skipIf(EquilibriumModel is None, "Install the BeamPlasma workspace package")
 class EquilibriumOperatingPointAcceptance(unittest.TestCase):
     def setUp(self):
         path = Path(__file__).resolve().parents[1] / "hi_fns_app.py"
@@ -61,6 +57,9 @@ class EquilibriumOperatingPointAcceptance(unittest.TestCase):
                 scientific = from_hotjass(result.model, op, current=current, scan=result.scan)
                 self.assertEqual(scientific.backend, "beamplasma")
                 self.assertEqual(scientific.models["scan_geometry"], "reduced_0.5D")
+                wall = result.first_wall_profile
+                self.assertTrue(np.all(wall["phi"] >= wall["J"]))
+                self.assertAlmostEqual(wall["closure"], 1.0, delta=0.02)
                 calculate_fast_ion_moments(scientific, retain_residence=True)
 
     def test_thermal_only_fusion_closes_on_equilibrium_volume(self):
@@ -99,11 +98,12 @@ class EquilibriumOperatingPointAcceptance(unittest.TestCase):
                     np.testing.assert_array_equal(ax.collections[0].get_array(), result.poloidal_flux_grid[2])
                     self.assertEqual(fig.axes[-1].get_gid(), "plasma-flux-colorbar")
 
-                scan = Figure().add_subplot()
-                HIJassApp._draw_plasma_cross_section(scan, result, scan=True)
-                self.assertEqual(scan.get_title(), DEFAULT_EQUILIBRIUM)
-                self.assertEqual(len(scan.lines), 2)
-                self.assertFalse(scan.collections)
+    def test_reduced_geometry_shows_boundary_and_axis(self):
+        ax = Figure().add_subplot()
+        HIJassApp._draw_plasma_cross_section(ax, Result(ok=True, model=self.model))
+        self.assertEqual(ax.get_title(), DEFAULT_EQUILIBRIUM)
+        self.assertEqual(len(ax.lines), 2)
+        self.assertFalse(ax.collections)
 
 
 if __name__ == "__main__":

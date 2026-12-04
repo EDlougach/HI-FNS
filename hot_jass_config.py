@@ -68,6 +68,13 @@ def _blank_share_defaults(values, fallbacks, total):
     return (0.0,) * len(values)
 
 
+WEB_PRESSURE_MODELS = {
+    "Birth pitch + scattering": "birth_pitch_scattering",
+    "Isotropic": "isotropic",
+    "Anisotropic (parallel)": "parallel_only",
+}
+
+
 def convert_hot_jass_config(source, *, config_type, schema_version, units, control_codes, presets):
     """Return a native document and import notes. The native loader validates it."""
     defaults, inactive_blanks = {}, {}
@@ -189,11 +196,14 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
 
     notes.append("HI-FNS scan bounds supplied: 1e19–1.5e20 m⁻³. "
                  "Prompt orbit losses and alpha heating use the HOT-JASS enabled defaults (α confinement uses f_alpha).")
-    pressure = read("fast_ion_pressure", "Isotropic")
+    pressure = read("fast_ion_pressure", "Birth pitch + scattering")
+    if not isinstance(pressure, str) or pressure not in WEB_PRESSURE_MODELS:
+        raise ValueError(f"Unknown HOT-JASS fast_ion_pressure: {pressure!r}.")
     particle_time = read("taup_over_tauE", 2.0)
     for key in ("fast_ion_pressure", "taup_over_tauE"):
         defaults.pop(key, None)
-    notes.append(f"Web-only diagnostics omitted: taup_over_tauE={particle_time!r}, fast_ion_pressure={pressure!r}.")
+    notes.append(f"HOT-JASS fast_ion_pressure={pressure!r} maps to the HI-FNS fast-ion angular setting.")
+    notes.append(f"HOT-JASS particle diagnostic setting omitted: taup_over_tauE={particle_time!r}.")
     unknown = source.keys() - recognized
     if unknown:
         notes.append("Unrecognized settings omitted: " + ", ".join(sorted(unknown)) + ".")
@@ -213,6 +223,9 @@ def convert_hot_jass_config(source, *, config_type, schema_version, units, contr
         notes.append("Missing or blank values supplied: " + applied + ".")
     document = {"type": config_type, "schema_version": schema_version, "units": units,
                 "machine_name": name, "inputs": inputs, "controls": controls}
+    angular_model = WEB_PRESSURE_MODELS[pressure]
+    if angular_model != "birth_pitch_scattering":
+        document["diagnostics"] = {"fast_ion_moments": {"angular_model": angular_model}}
     if name in presets and (original_name == name or original_name in ("DANTE", "SANTE")):
         document["original_preset"] = name
     return document, notes
@@ -231,23 +244,23 @@ def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
         f"Density scan bounds omitted (min {plasma['n_e_min']!r}, max {plasma['n_e_max']!r} m⁻³). "
         "HOT-JASS stores the central density only.",
         f"Preset provenance omitted ({source.get('original_preset') or 'none'}). HOT-JASS recognizes presets by name.",
-        "Web-only diagnostics use taup_over_tauE=2 and fast_ion_pressure=Isotropic. "
-        "These defaults preserve the existing HOT-JASS conversion.",
+        "HOT-JASS particle diagnostics use taup_over_tauE=2.",
     ]
     if controls.get("equilibrium", "reduced_0.5D") != "reduced_0.5D":
         notes.append("HOT-JASS uses Reduced 0.5D. Save HI-FNS JSON to preserve the equilibrium selection.")
     diagnostics = source.get("diagnostics", {})
     if "particle_balance" in diagnostics:
         notes.append("HI-FNS particle balance settings omitted: use HI-FNS JSON to preserve them.")
-    if "fast_ion_moments" in diagnostics:
-        notes.append("HI-FNS reconstructed fast-ion angular setting omitted: use HI-FNS JSON to preserve it.")
+    angular_model = diagnostics.get("fast_ion_moments", {}).get("angular_model", "birth_pitch_scattering")
+    pressure = next(label for label, code in WEB_PRESSURE_MODELS.items() if code == angular_model)
+    notes.append(f"Fast-ion pressure exported as {pressure}.")
     name = source["machine_name"]
     if name in ("DANTE", "SANTE"):
         notes.append(f"HOT-JASS treats the name {name} as a PONTE alias.")
     elif source.get("original_preset") != name and name in ("PONTE", "ITER", "JET", "ST40", "T-15MD", "TCV", "MAST-U", "NSTX-U"):
         notes.append(f"HOT-JASS recognizes {name} as a preset, including for custom inputs using that name.")
 
-    web = {"device_name": name, "taup_over_tauE": 2.0, "fast_ion_pressure": "Isotropic"}
+    web = {"device_name": name, "taup_over_tauE": 2.0, "fast_ion_pressure": pressure}
     for key, (field, _) in SELECTORS.items():
         web[key] = labels[field]
     for key, (field, _) in BOOLEANS.items():
