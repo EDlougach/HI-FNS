@@ -507,20 +507,29 @@ def records_and_recovery(test):
     print("Modern and legacy records, infeasible results and recovery passed", flush=True)
 
 
+def expected_restart_config(test):
+    expected = read_json(test.work / "machine.json")
+    # Aperture dimensions and equilibrium selection reset on startup.
+    for beam in ("beam0", "beam1"):
+        expected["inputs"][beam].update(beam_width_m=0.0, beam_height_m=0.0)
+    expected["controls"].pop("equilibrium", None)
+    return expected
+
+
 def draft_restart(test):
     deadline = time.monotonic() + .3
     while time.monotonic() < deadline:
         test.pump()
         time.sleep(.015)
     assert not test.app._running and test.app.last_result is None
-    assert test.app._config_document() == read_json(test.work / "machine.json")
+    assert test.app._config_document() == expected_restart_config(test)
     print("Window-manager close and restart preserved an unsolved draft", flush=True)
 
 
 def restart(test):
     restored = test.solved()
     assert restored.device == "Release D/T check" and restored.op.feasible
-    expected = read_json(test.work / "machine.json")
+    expected = expected_restart_config(test)
     assert test.app._config_document() == expected
     assert model_state(restored.model) == model_state(test.effective())
     print("Window-manager close saved settings and a fresh process resumed the solved inputs", flush=True)

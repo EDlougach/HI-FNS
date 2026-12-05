@@ -37,6 +37,7 @@ from PIL import Image
 
 from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
+from ion_track_view import IonTrackView
 from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass, thermal_fit_applicability
@@ -1005,7 +1006,7 @@ class HIJassApp(ctk.CTk):
         for tv in (self.tv_op, self.tv_scan):
             tv.grid(row=1, column=0, sticky="nsew")
 
-        for name in ("Dashboard", "Beam", "Profiles", "Current",
+        for name in ("Dashboard", "Beam", "Track", "Profiles", "Current",
                      "Fusion", "Power", "Results", "Assumptions", "References"):
             self.tv_op.add(name)
         for name in ("Scan", "Summary"):
@@ -1020,6 +1021,7 @@ class HIJassApp(ctk.CTk):
         self._zoom_dirty_tabs: set[str] = set()
         self._tab_builders = {
             "Beam": self._build_deposition_tab,
+            "Track": self._build_track_tab,
             "Power": self._build_powerflow_tab,
             "Profiles": self._build_profiles_tab,
             "Current": self._build_current_tab,
@@ -1030,6 +1032,7 @@ class HIJassApp(ctk.CTk):
         }
         self._tab_renderers = {
             "Beam": lambda r: self._render_deposition(r),
+            "Track": lambda _: self._show_track(),
             "Power": lambda r: self._render_powerflow(r),
             "Profiles": lambda r: self._render_profiles(r),
             "Current": self._render_current,
@@ -1091,6 +1094,10 @@ class HIJassApp(ctk.CTk):
         if a UI-scale change happened while it was hidden -- redraw it now
         instead of at zoom-click time, so a zoom click only ever pays for
         the one tab currently on screen."""
+        if name == "Track":
+            self._ensure_tab_built(name)
+            self._show_track()
+            return
         if name not in self._tab_builders:
             return
         if name not in self._built_tabs:
@@ -1104,6 +1111,15 @@ class HIJassApp(ctk.CTk):
 
     def _current_visible_tab(self) -> str:
         return self.tv_scan.get() if self.mode == "Scan" else self.tv_op.get()
+
+    def _build_track_tab(self):
+        tab = self.tv_op.tab("Track")
+        self.ion_track_view = IonTrackView(tab, self)
+        self.ion_track_view.pack(fill="both", expand=True)
+
+    def _show_track(self):
+        self.ion_track_view.update_snapshot()
+        self.ion_track_view.draw()
 
     def _build_scientific_tab(self):
         self.scientific_view = ScientificResultsView(
@@ -1628,14 +1644,18 @@ class HIJassApp(ctk.CTk):
                 equilibrium=DEFAULT_EQUILIBRIUM):
         try:
             point_model = operating_point_model(model, EQUILIBRIUM_MODELS[equilibrium])
-            scan = model.density_scan()
+            # Extreme temperatures can take the shared Bosch–Hale fit outside
+            # its real-valued domain. Keep its NaNs for the applicability
+            # diagnostics, without emitting a NumPy warning on every scan point.
+            with np.errstate(invalid="ignore"):
+                scan = model.density_scan()
+                op = point_model.operating_point()
+                summary = model.summary() if point_model is model else point_model.point_summary(op)
             # v0.9.0 exports useful birth power and net heating for the scan.
             # Their balance gives the delayed loss without a second solve.
             delayed = scan["P_useful"] - (scan["P_e"] + scan["P_i"])
             scan["P_delayed"] = np.where(np.abs(delayed) < 1e-12, 0.0, delayed)
             scan["P_lost_total"] = scan["P_lost"] + scan["P_delayed"]
-            op = point_model.operating_point()
-            summary = model.summary() if point_model is model else point_model.point_summary(op)
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
                 volume_m3=point_model.plasma_volume(), model=point_model, device=device, mode=mode,
@@ -1678,6 +1698,8 @@ class HIJassApp(ctk.CTk):
                 # Results may prepare the diagnostic before Current is shown.
                 self._zoom_dirty_tabs.add("Current")
         self.last_result = result
+        if "Track" in self._built_tabs:
+            self.ion_track_view.update_snapshot()
         for button in self.result_export_buttons:
             button.configure(state="normal")
         if self._running_input_state is not None:
@@ -2359,6 +2381,9 @@ class HIJassApp(ctk.CTk):
             bt_total = np.full_like(rho, (op.pf_beam_w + op.pf_dd_beam_w) / result.volume_m3)
         else:
             # Reconstruct a local estimate if a shaped solve lacks exported profiles.
+            if not self._available(op.pf_thermal_w, op.pf_dd_thermal_w):
+                self._unavailable_plot(ax_pf, "Fusion density")
+                return
             fusion_title = "Fusion density (reconstructed)"
             rho_pf = rho
             pk_n = 1.0 + 2.0 * max(plasma.density_peaking, 0.0) if prof_on else 1.0
@@ -4424,6 +4449,8 @@ class HIJassApp(ctk.CTk):
         # destroy: hide the window immediately (instant feedback) and end
         # the process directly -- the OS reclaims every window and the
         # (daemon) solver thread right away.
+        if "Track" in self._built_tabs:
+            self.ion_track_view.shutdown()
         self._save_settings()
         self.withdraw()
         os._exit(0)

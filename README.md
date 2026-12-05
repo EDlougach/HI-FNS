@@ -1,6 +1,6 @@
 # HI-FNS
 
-**Application v0.2.0 release candidate** · hotjass **0.9.0** · machine configuration schema **1**
+**Application v0.3.0** · hotjass **0.9.0** · machine configuration schema **1**
 
 HI-FNS is a Linux desktop application for exploratory tokamak plasma and neutral beam injection (NBI) studies. Use it to compare operating points, scan central electron density, and examine how changes to heating, geometry, fuel composition, and loss assumptions affect a reduced plasma model.
 
@@ -24,7 +24,7 @@ cd HI-FNS
 ./run_hi_fns.sh
 ~~~
 
-The launcher creates `.venv` if missing, activates it, attempts a pip upgrade, installs the requirements, and opens HI-FNS. It invokes pip on each launch. The requirements specify CustomTkinter ≥ 5.2.2, Matplotlib ≥ 3.8, NumPy ≥ 1.26, and tagged releases of hotjass and BeamPlasma from their GitHub repositories. Matplotlib supplies Pillow. [requirements.txt](requirements.txt) · [run_hi_fns.sh](run_hi_fns.sh)
+The launcher creates `.venv` if missing, activates it, attempts a pip upgrade, installs the requirements, and opens HI-FNS. It invokes pip on each launch. The requirements specify CustomTkinter ≥ 5.2.2, Matplotlib ≥ 3.8, NumPy ≥ 1.26, and a hotjass release tag and an exact BeamPlasma commit from their GitHub repositories. Matplotlib supplies Pillow. [requirements.txt](requirements.txt) · [run_hi_fns.sh](run_hi_fns.sh)
 
 For manual setup and launch:
 
@@ -36,14 +36,15 @@ python3 -m venv .venv
 
 After installation, run the last command to start the application directly without the launcher's installation step. For a curated source archive, extract it, enter the extracted directory, and use the same launcher. The archive uses the application's built-in feedback-bar icon.
 
-When developing BeamPlasma alongside HI-FNS, use `.venv/bin/python -m pip install -e ../BeamPlasma` in the same environment. To adopt a new BeamPlasma release for all installs, update its tag in `requirements.txt`.
+When developing BeamPlasma alongside HI-FNS, use `.venv/bin/python -m pip install -e ../BeamPlasma` in the same environment. To adopt a new BeamPlasma release for all installs, update its pin in `requirements.txt`.
 
 ## First calculation
 
 1. A fresh launch opens an unsolved **NEW MACHINE** draft. Enter the missing geometry, field, current, density, and fixed confinement times, then supply heating inputs and press **Run**.
 2. To start from representative machine inputs instead, select **PONTE**, **JET**, **ST40**, **ITER**, **T-15MD**, or **TCV**. Selecting a preset resets its inputs and starts a calculation.
 3. Use **Operating point** for the central-density diagnostics and **Scan** for the density sweep. After changing inputs, press **Run** and check **Dashboard** and **Assumptions**.
-4. Use **Save input config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load input config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Save run record (JSON)** exports a result and its solved inputs. **Load and rerun record (JSON)…** restores the solved inputs and runs them again. The **Results** tab exports the complete scientific snapshot as [JSON or a CSV ZIP](docs/USER_GUIDE.md#scientific-exports) and provides a separate [HOT-JASS NBI_OUT v1 export](docs/USER_GUIDE.md#hot-jass-nbi_out-v1).
+4. Choose **Reduced 0.5D**, **Analytical Miller**, or **Calculated 2D** under **Models** for the operating point. Density scans use Reduced 0.5D.
+5. Use **Save input config** to keep editable inputs, including drafts. Choose **HI-FNS JSON** (default) or **HOT-JASS JSON**. **Load input config** reads native HI-FNS inputs and HOT-JASS **Save JSON** files without solving. **Save run record (JSON)** exports a result and its solved inputs. **Load and rerun record (JSON)…** restores the solved inputs and runs them again. The **Results** tab exports the complete scientific snapshot as [JSON or a CSV ZIP](docs/USER_GUIDE.md#scientific-exports) and provides a separate [HOT-JASS NBI_OUT v1 export](docs/USER_GUIDE.md#hot-jass-nbi_out-v1).
 
 ## Verification and documentation
 
@@ -60,4 +61,5 @@ The Results tab includes isotope particle balance, fast-ion energy and pressure 
 - [Stage 2 equilibrium inputs](benchmarks/STAGE2.md)
 - [Stage 3 thermal backgrounds and feedback](benchmarks/STAGE3.md)
 - [Stage 4 kinetic handoff](benchmarks/STAGE4.md)
+- [Desktop deterministic beam-ion tracking](benchmarks/TRACK.md)
 - [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

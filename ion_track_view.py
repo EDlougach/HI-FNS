@@ -1,0 +1,364 @@
+"""Desktop controls and plots for independent fixed-surface NBI workers."""
+
+from copy import deepcopy
+from importlib.util import find_spec
+import multiprocessing as mp
+from time import monotonic
+
+import customtkinter as ctk
+import numpy as np
+
+
+def run_tracker(pipe, running, stopped, args):
+    """Spawn entry point. Exchange progress and results without touching Tk."""
+    try:
+        from beamplasma.tracking import track_beam
+
+        def checkpoint():
+            while not stopped.is_set():
+                if running.wait(0.1):
+                    return not stopped.is_set()
+            return False
+
+        last_update = float("-inf")
+        has_tracked_data = False
+
+        def publish(result):
+            nonlocal last_update, has_tracked_data
+            now = monotonic()
+            populated = np.any(np.isin(result["outcomes"], ("passing", "trapped", "axis")))
+            if now - last_update >= 0.4 or (populated and not has_tracked_data):
+                pipe.send(("progress", result))
+                last_update = now
+                has_tracked_data = populated
+
+        pipe.send(("result", track_beam(*args, checkpoint=checkpoint, publish=publish)))
+    except Exception as error:
+        pipe.send(("error", str(error)))
+    finally:
+        pipe.close()
+
+
+class IonTrackView(ctk.CTkFrame):
+    def __init__(self, parent, app):
+        super().__init__(parent, fg_color="transparent")
+        self.app = app
+        self.context = mp.get_context("spawn")
+        self.workers = {}
+        self.data = [{}, {}]
+        self.errors = {}
+        self.final_lines = set()
+        self.snapshot = None
+        self.running = self.stopped = None
+        self.state = "idle"
+        self.tracker_available = find_spec("beamplasma.tracking") is not None
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", pady=4)
+        self.start_button, self.pause_button, self.stop_button = (
+            ctk.CTkButton(bar, text=label, width=82, command=action)
+            for label, action in (("Start", self.start), ("Pause", self.pause), ("Stop", self.stop)))
+        for button in (self.start_button, self.pause_button, self.stop_button):
+            button.pack(side="left", padx=4)
+        self.status = ctk.CTkLabel(self, text="Run a Miller or Calculated 2D operating point to track beam ions.",
+                                   anchor="w", justify="left", wraplength=680)
+        self.status.pack(fill="x", padx=6)
+        self.view = ctk.StringVar(value="Progress")
+        ctk.CTkSegmentedButton(self, variable=self.view,
+                               values=["Progress", "Births", "Pressure", "Residence", "Energy–pitch", "Comparison"],
+                               command=lambda _: self.draw()).pack(pady=5)
+        self.figure, self.canvas, holder = app._plot_area(self, figsize=(9, 5))
+        holder.pack(fill="both", expand=True)
+        self.update_snapshot()
+
+    def update_snapshot(self):
+        result = self.app.last_result
+        ready = (result is not None and result.ok and result.op.feasible
+                 and result.equilibrium in ("Analytical Miller", "Calculated 2D"))
+        self.start_button.configure(state="normal" if self.tracker_available and
+                                    (self.state == "paused" or (ready and not self.workers)) else "disabled")
+        self.pause_button.configure(state="normal" if self.state == "running" else "disabled")
+        self.stop_button.configure(state="normal" if self.state in ("running", "paused") else "disabled")
+        if self.snapshot is None:
+            if not self.tracker_available:
+                self.status.configure(text="Track needs a newer BeamPlasma. Launch with ./run_hi_fns.sh "
+                                      "from a checkout alongside the updated BeamPlasma.")
+            elif ready:
+                self.status.configure(text=f"{result.device} · {result.equilibrium} · Ready")
+            else:
+                self.status.configure(text="Select Analytical Miller or Calculated 2D and press RUN before starting Track.")
+        elif result is not self.snapshot and not self.workers:
+            self._show_status()
+
+    def start(self):
+        if self.state == "paused":
+            self.running.set()
+            self.state = "running"
+            self._show_status()
+            return
+        if self.workers:
+            return
+        if not self.tracker_available:
+            self.status.configure(text="Install BeamPlasma with deterministic tracking enabled.")
+            return
+        result = self.app.last_result
+        if result is None or not result.op.feasible or result.equilibrium not in ("Analytical Miller", "Calculated 2D"):
+            self.status.configure(text="Run a Miller or Calculated 2D operating point first.")
+            return
+        if self.app._refresh_result_input_notice():
+            self.status.configure(text="Inputs changed. Press RUN before starting a new track.")
+            return
+        active = [(i, beam) for i, beam in enumerate(result.model.beams) if beam.power_MW > 0]
+        if not active:
+            self.status.configure(text="The solved operating point has no active NBI beam.")
+            return
+        self.snapshot = result
+        self.data = [{}, {}]
+        self.errors = {}
+        self.final_lines.clear()
+        self.running, self.stopped = self.context.Event(), self.context.Event()
+        self.running.set()
+        self.state = "running"
+        op = result.op
+        if op.rho_profile:
+            background = (op.rho_profile, op.ne_profile_m3, op.Te_profile_keV,
+                          op.Ti_profile_keV, op.n_fuel_profile_m3)
+        else:
+            background = ([0., 1.], [op.ne0_m3] * 2, [op.Te_keV] * 2,
+                          [op.Ti_keV] * 2, [op.n_thermal_m3] * 2)
+        for i, beam in active:
+            receiver, sender = self.context.Pipe(duplex=False)
+            captures = [fraction for (group, _), fraction in zip(result.model.beam_components(), op.f_capture)
+                        if group == i]
+            args = deepcopy((result.model.plasma, beam, result.model.provider, background, captures))
+            process = self.context.Process(target=run_tracker,
+                                           args=(sender, self.running, self.stopped, args), daemon=True)
+            try:
+                process.start()
+            except (OSError, RuntimeError) as error:
+                receiver.close()
+                self.errors[i] = str(error)
+            else:
+                self.workers[i] = (process, receiver)
+            finally:
+                sender.close()
+        if not self.workers:
+            self.state = "failed"
+        self._show_status()
+        self.draw()
+        if self.workers:
+            self.after(120, self.poll)
+
+    def pause(self):
+        if self.state == "running":
+            self.running.clear()
+            self.state = "paused"
+            self._show_status()
+
+    def stop(self):
+        if self.state in ("running", "paused"):
+            self.stopped.set()
+            self.running.set()
+            self.state = "stopping"
+            self._show_status()
+
+    def shutdown(self):
+        for process, receiver in self.workers.values():
+            if process.is_alive():
+                process.terminate()
+            process.join()
+            process.close()
+            receiver.close()
+        self.workers.clear()
+        self.running = self.stopped = None
+
+    def poll(self):
+        changed = False
+        for line, (process, receiver) in tuple(self.workers.items()):
+            exited = not process.is_alive()
+            while receiver.poll():
+                try:
+                    kind, data = receiver.recv()
+                except EOFError:
+                    break
+                if kind == "error":
+                    self.errors[line] = data
+                else:
+                    self.data[line] = data
+                    if kind == "result":
+                        self.final_lines.add(line)
+                changed = True
+            if exited:
+                process.join()
+                if line not in self.final_lines and line not in self.errors:
+                    self.errors[line] = f"Worker exited before returning a result ({process.exitcode})."
+                receiver.close()
+                process.close()
+                del self.workers[line]
+                changed = True
+        if not self.workers:
+            self.state = "stopped" if self.state == "stopping" else "failed" if self.errors else "complete"
+            self.running = self.stopped = None
+        self._show_status()
+        if changed and self.app._current_visible_tab() == "Track":
+            self.draw(immediate=True)
+        if self.workers:
+            self.after(160, self.poll)
+
+    def _show_status(self):
+        parts = [self.state.capitalize()]
+        if self.snapshot is not None:
+            parts.append(f"{self.snapshot.device} · {self.snapshot.equilibrium}")
+        for i, data in enumerate(self.data):
+            if data:
+                pending = np.isin(data["outcomes"], ("pending", "tracking"))
+                unresolved = np.count_nonzero(data["outcomes"] == "unresolved")
+                weight = data["retained_rate_s"]
+                done = np.isin(data["outcomes"], ("passing", "trapped", "axis"))
+                progress = f" · {weight[done].sum()/weight.sum():.0%} of retained rate tracked" if weight.sum() else ""
+                parts.append(f"NBI {i + 1} {np.count_nonzero(~pending)}/{len(pending)}{progress}"
+                             + (f" · {unresolved} unresolved" if unresolved else ""))
+        if self.state in ("stopping", "stopped", "failed"):
+            parts.append("Partial result")
+        if self.app.last_result is not self.snapshot:
+            parts.append("Earlier operating point")
+        parts.extend(f"NBI {i + 1} {error}" for i, error in self.errors.items())
+        self.status.configure(text=" | ".join(parts))
+        self.start_button.configure(state="normal" if self.state == "paused" or not self.workers else "disabled")
+        self.pause_button.configure(state="normal" if self.state == "running" else "disabled")
+        self.stop_button.configure(state="normal" if self.state in ("running", "paused") else "disabled")
+
+    def draw(self, *, immediate=False):
+        fig = self.figure
+        fig.clear()
+        fig.set_layout_engine("constrained")
+        if self.workers or self.state in ("stopped", "failed"):
+            fig.suptitle("Partial tracking results", fontsize=10)
+        view = self.view.get()
+        if view == "Comparison":
+            self._draw_comparison(fig.add_subplot(211))
+            self._draw_radial_comparison(fig.add_subplot(212))
+        else:
+            columns = 2 if view in ("Births", "Pressure", "Residence") else 1
+            for index in range(2):
+                data = self.data[index]
+                if columns == 1:
+                    ax = fig.add_subplot(1, 2, index + 1)
+                    self._draw_single(ax, fig, view, data, index)
+                    continue
+                for column in range(2):
+                    ax = fig.add_subplot(2, 2, column * 2 + index + 1)
+                    if "fields" not in data:
+                        self._empty(ax, index)
+                    elif view == "Births" and column == 1:
+                        for values, label in zip(data["radial"], ("Raw", "Retained")):
+                            ax.stairs(values, data["radial_edges"], label=label)
+                        ax.set(title=f"NBI {index + 1} radial births", xlabel="Volume radius",
+                               ylabel="Birth rate [m⁻³ s⁻¹]")
+                        ax.legend()
+                    else:
+                        key, label = (("raw_birth", "Raw birth rate [m⁻³ s⁻¹]") if view == "Births"
+                                      else ("density", "Fast-ion density [m⁻³]") if view == "Residence" and column == 0
+                                      else ("j_phi", "Fast-ion toroidal current [A m⁻²]") if view == "Residence"
+                                      else ("p_parallel", "Parallel pressure [Pa]") if column == 0
+                                      else ("p_perp", "Perpendicular pressure [Pa]"))
+                        self._draw_map(ax, fig, data, key, label, index)
+        if immediate:
+            self.canvas.draw()
+        else:
+            self.canvas.draw_idle()
+
+    def _empty(self, ax, index):
+        ax.set_axis_off()
+        reason = self.errors.get(index)
+        if reason is None:
+            reason = ("BeamPlasma tracking module unavailable" if not self.tracker_available else
+                      "Waiting for worker" if index in self.workers else "No tracking data")
+        ax.text(.5, .5, f"NBI {index + 1}\n{reason}", transform=ax.transAxes,
+                ha="center", va="center", wrap=True)
+
+    @staticmethod
+    def _cross_section(ax, data):
+        ax.plot(*data["lcfs"], color="0.35", lw=1)
+        ax.plot(*data["axis"], marker="+", color="0.25")
+        ax.set(xlabel="R [m]", ylabel="Z [m]", aspect="equal")
+
+    def _draw_map(self, ax, fig, data, key, label, index):
+        values = data["fields"][key]
+        mesh = ax.pcolormesh(data["r_edges"], data["z_edges"], np.ma.masked_where(values == 0, values),
+                             cmap="viridis")
+        fig.colorbar(mesh, ax=ax, label=label)
+        self._cross_section(ax, data)
+        ax.set_title(f"NBI {index + 1}")
+
+    def _draw_single(self, ax, fig, view, data, index):
+        if not data or (view != "Progress" and "fields" not in data):
+            self._empty(ax, index)
+            return
+        ax.set_title(f"NBI {index + 1}")
+        if view == "Energy–pitch":
+            mesh = ax.pcolormesh(data["pitch_edges"], data["energy_edges"], data["phase_space"], cmap="viridis")
+            fig.colorbar(mesh, ax=ax, label="Particles per bin")
+            ax.set(xlabel="Signed pitch along B", ylabel="Energy [keV]")
+            return
+        self._cross_section(ax, data)
+        for component in np.unique(data["component"]):
+            selected = data["component"] == component
+            markers = data["markers"]
+            face = f"C{component % 10}"
+            outcomes = data["outcomes"]
+            pending = selected & (outcomes == "pending")
+            complete = selected & np.isin(outcomes, ("axis", "passing", "trapped"))
+            rejected = selected & np.isin(outcomes, ("rejected", "unresolved"))
+            tracking = selected & (outcomes == "tracking")
+            ax.scatter(*markers[pending].T, marker="o", s=18, edgecolors=face, facecolors="none")
+            ax.scatter(*markers[complete].T, marker="o", s=18, c=face)
+            ax.scatter(*markers[tracking].T, marker="o", s=40, edgecolors="black", facecolors=face)
+            ax.scatter(*markers[rejected].T, marker="o", s=18, edgecolors=face, facecolors="none", alpha=.28)
+            ax.scatter([], [], marker="o", s=18, c=face,
+                       label=f"{data['component_energy_keV'][component]:g} keV")
+        if len(data["component"]):
+            ax.legend(loc="upper right", fontsize=8)
+        ax.text(.02, .02, "Open pending · Filled tracked · Faded rejected or unresolved",
+                transform=ax.transAxes, fontsize=7)
+
+    def _draw_comparison(self, ax):
+        finished = [data for data in self.data if "ledger" in data]
+        if not finished or self.snapshot is None:
+            ax.set_axis_off()
+            ax.text(.5, .5, "Start tracking to compare heating with the solved operating point.",
+                    transform=ax.transAxes, ha="center")
+            return
+        op = self.snapshot.op
+        channels = ["electron_W", "ion_W", "thermalization_W"]
+        tracked = np.array([sum(data["ledger"][key] for data in finished) for key in channels]) / 1e6
+        ax.bar(np.arange(3) + .17, tracked, .34, label="Track after prompt loss")
+        ax.bar(np.arange(2) - .17, [op.P_e_w / 1e6, op.P_i_w / 1e6], .34,
+               label="Operating point with CX and delayed loss settings")
+        ax.set(xticks=np.arange(3), xticklabels=["Electrons", "Ions", "At thermal cutoff"], ylabel="Power [MW]")
+        ax.legend()
+        summaries = [sum(data["ledger"][key] for data in finished) for key in ("dt_reactions_s", "dd_reactions_s")]
+        torque = sum(np.sum(data["fields"]["torque"] * data["volume"]) for data in finished)
+        closed = sum(sum(data["ledger"][key] for key in ("electron_W", "ion_W", "thermalization_W", "unresolved_W"))
+                     for data in finished)
+        remaining = sum(data["ledger"]["retained_W"] for data in finished) - closed
+        ax.set_title(f"Track beam-target D–T {summaries[0]:.3g}/s · D–D {summaries[1]:.3g}/s\n"
+                     f"Drag torque {torque:.3g} N m · Unprocessed retained power {max(remaining, 0):.3g} W")
+
+
+    def _draw_radial_comparison(self, ax):
+        finished = [data for data in self.data if "radial_heat" in data]
+        if not finished or self.snapshot is None:
+            ax.set_axis_off()
+            return
+        edges = finished[0]["radial_edges"]
+        volume = finished[0]["shell_volume"]
+        track = sum(data["radial_heat"] for data in finished)
+        components = self.snapshot.model.beam_components()
+        for index, (channel, label) in enumerate((("e", "Electron"), ("i", "Ion"))):
+            ax.stairs(track[index], edges, color=f"C{index}", label=f"{label} Track")
+            bins = self.app._nbi_heating_bins(self.snapshot, components, edges, channel)
+            if bins is not None:
+                ax.stairs(bins * 1e6 / volume, edges, color=f"C{index}", linestyle="--",
+                          label=f"{label} operating point")
+        ax.set(xlabel="Volume radius", ylabel="Heating [W m⁻³]")
+        ax.legend(ncol=2, fontsize=8)

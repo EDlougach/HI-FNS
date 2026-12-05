@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Added desktop Track for deterministic beam-ion tracking on Miller and Calculated 2D equilibria, with live partial results and shared controls for both beamlines.
+- Kept invalid thermal fusion values unavailable in the desktop results without repeating the Bosch–Hale runtime warning.
+
+## 0.3.0
+
+- Added analytical Miller and calculated 2D equilibrium options to desktop operating points. Reduced 0.5D remains the operating-point default and the density-scan model.
+- Added single-step headless profile cases for prescribed thermal profiles and power balance. The equilibrium inputs include G-EQDSK, 1D force balance and current fitting, and prescribed 2D current maps. [Profile cases](benchmarks/STAGE1.md) · [Equilibrium inputs](benchmarks/STAGE2.md)
+- Added 2D thermal backgrounds, exported equilibrium and source feedback, and a round-trip example. [Thermal backgrounds and feedback](benchmarks/STAGE3.md)
+- Added weighted fast-ion birth export and an optional collisionless guiding-centre and full-orbit reference adapter. [Kinetic handoff](benchmarks/STAGE4.md)
+- This release uses hotjass v0.9.0 and pins BeamPlasma to commit `bba9816e787933e309f9e8837c32aaa7db8efc9d`. Machine configuration and profile-case schemas are both version 1.
+
 ## 0.2.0 release candidate
 
 Scientific application revision `437242d` passed Stage 9A with hotjass v0.9.0. Native machine configuration schema remains version 1. [Release acceptance](benchmarks/results/release-acceptance-v0.2.0.md)
