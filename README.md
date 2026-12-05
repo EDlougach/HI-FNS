@@ -59,4 +59,5 @@ The Results tab includes isotope particle balance, fast-ion energy and pressure 
 - [Stage 1 headless profile-case interface](benchmarks/STAGE1.md)
 - [Stage 2 equilibrium inputs](benchmarks/STAGE2.md)
 - [Stage 3 thermal backgrounds and feedback](benchmarks/STAGE3.md)
+- [Stage 4 kinetic handoff](benchmarks/STAGE4.md)
 - [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

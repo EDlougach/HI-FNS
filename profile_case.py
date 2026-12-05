@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import asdict
 from importlib.metadata import version
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import sys
@@ -211,7 +212,7 @@ def run_profile_case(case, *, base_dir=None):
     try:
         object_fields(case, "$", {"format", "schema_version", "case_id", "equilibrium",
                                   "thermal_mode", "plasma", "beams"},
-                      {"equilibrium_input", "profiles", "background", "feedback"})
+                      {"equilibrium_input", "profiles", "background", "feedback", "kinetic_handoff"})
         if case["format"] != FORMAT or type(case["schema_version"]) is not int or case["schema_version"] != SCHEMA_VERSION:
             raise CaseError("$", "Expected hi-fns-profile-case schema version 1.")
         if not isinstance(case_id, str) or not case_id.strip():
@@ -230,6 +231,13 @@ def run_profile_case(case, *, base_dir=None):
         request_feedback = case.get("feedback", False)
         if type(request_feedback) is not bool:
             raise CaseError("feedback", "Expected a boolean.")
+        orbit_markers = None
+        if "kinetic_handoff" in case:
+            handoff = object_fields(case["kinetic_handoff"], "kinetic_handoff", {"max_markers_per_component"})
+            orbit_markers = handoff["max_markers_per_component"]
+            if type(orbit_markers) is not int or not 1 <= orbit_markers <= 10000:
+                raise CaseError("kinetic_handoff.max_markers_per_component", "Expected an integer from 1 to 10000.")
+            request_feedback = True
         if request_feedback and provider == "reduced_0.5D":
             raise CaseError("feedback", "Equilibrium feedback requires a BeamPlasma provider.", "unsupported_mode")
         profiles = None if use_background else profile_arrays(case["profiles"])
@@ -264,6 +272,9 @@ def run_profile_case(case, *, base_dir=None):
                 raise CaseError("equilibrium_input", str(error), "equilibrium_failed") from error
         elif "equilibrium_input" in case:
             raise CaseError("equilibrium_input", "This equilibrium mode does not take external inputs.")
+        if orbit_markers is not None and find_spec("beamplasma.kinetic") is None:
+            raise CaseError("kinetic_handoff", "Install BeamPlasma with the Stage 4 birth handoff API.",
+                            "dependency_missing")
         model = operating_point_model(HotJassModel(plasma, beams), provider, equilibrium=equilibrium)
         feedback = None
         if use_background or request_feedback:
@@ -275,7 +286,8 @@ def run_profile_case(case, *, base_dir=None):
             try:
                 point, current, feedback = step(
                     profiles=tuple(profiles[key] for key in UNITS)
-                    if mode == "prescribed" and profiles is not None else None, background=background)
+                    if mode == "prescribed" and profiles is not None else None, background=background,
+                    **({"orbit_markers": orbit_markers} if orbit_markers is not None else {}))
             except ValueError as error:
                 if background is None:
                     raise
@@ -297,6 +309,8 @@ def run_profile_case(case, *, base_dir=None):
                      "temperature_amplitudes": "prescribed" if mode == "prescribed" else "solved"}
         input_name = "background" if use_background else "profiles"
         effective[input_name] = case[input_name]
+        if orbit_markers is not None:
+            effective["kinetic_handoff"] = handoff
         effective["plasma"]["central_density"] = point.ne0_m3
         if feedback is None:
             current = model.current_drive(point) if point.feasible else None
