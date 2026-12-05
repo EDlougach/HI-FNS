@@ -510,7 +510,7 @@ def _beam_balance(data, op, components, delayed, by_line):
                          grid_ids=(axis,))
 
 
-def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag, surfaces=None):
+def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag, surfaces=None, *, prescribed=False):
     geo = cfg.geometry
     area = volume / (2.0 * np.pi * geo.major_radius)
     for name, units, value in (
@@ -567,7 +567,11 @@ def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag, surfaces=No
                  grid_ids=("species", "plasma_rho"), dimensions=("species", "plasma_rho"))
 
     n_balance = op.ne0_m3 / (1 + 2 * max(cfg.density_peaking, 0)) if cfg.profile_averaging else op.ne0_m3
-    data.derived("plasma.electron_density_balance", "m^-3", n_balance, "Solver density peaking convention")
+    density_formula = "Solver density peaking convention"
+    if prescribed and op.feasible:
+        n_balance = physics.profile_volume_average(np.asarray(op.ne_profile_m3), np.asarray(op.rho_profile))
+        density_formula = "Volume average of prescribed electron density"
+    data.derived("plasma.electron_density_balance", "m^-3", n_balance, density_formula)
     data.derived("plasma.greenwald_density", "m^-3", cfg.Ip_MA * 1e20 / (np.pi * geo.minor_radius ** 2),
                  "Ip in MA / (πa²) × 10^20")
     ecrh = max(plasma.p_ecrh_MW, 0) * 1e6
@@ -580,12 +584,22 @@ def _plasma_and_balance(data, op, cfg, plasma, volume, thermal_flag, surfaces=No
     ev_conversion = 1e3 * physics.E_CHARGE
     e_energy = 1.5 * n_balance * op.Te_keV * ev_conversion * volume if op.Te_keV is not None else None
     i_energy = 1.5 * op.n_thermal_m3 * op.Ti_keV * ev_conversion * volume if op.feasible else None
+    e_formula = "3/2 × balance ne × Te × V"
+    i_formula = "3/2 × balance thermal fuel density × Ti × V"
+    if prescribed and op.feasible:
+        rho = np.asarray(op.rho_profile)
+        e_energy = 1.5 * ev_conversion * volume * physics.profile_volume_average(
+            np.asarray(op.ne_profile_m3) * op.Te_profile_keV, rho)
+        i_energy = 1.5 * ev_conversion * volume * physics.profile_volume_average(
+            np.asarray(op.n_fuel_profile_m3) * op.Ti_profile_keV, rho)
+        e_formula = "3/2 × volume integral of prescribed ne × Te"
+        i_formula = "3/2 × volume integral of thermal fuel density × prescribed Ti"
     e_loss = _divide(e_energy, op.tau_E_s)
     i_loss = _divide(i_energy, op.tau_Ei_s)
     fast_u = op.nb0_m3 * op.avg_fast_energy_keV * ev_conversion if op.feasible else None
     for id_, units, value, formula in (
-        ("energy.electron_balance", "J", e_energy, "3/2 × balance ne × Te × V"),
-        ("energy.ion_balance", "J", i_energy, "3/2 × balance thermal fuel density × Ti × V"),
+        ("energy.electron_balance", "J", e_energy, e_formula),
+        ("energy.ion_balance", "J", i_energy, i_formula),
         ("energy.fast_stored", "J", None if fast_u is None else fast_u * volume,
          "Balance nb × useful-power-weighted mean fast energy × V"),
         ("pressure.fast_reduced", "Pa", None if fast_u is None else (1 - cfg.fast_ion_mean_pitch2) * fast_u,
@@ -811,7 +825,8 @@ def _unavailable(data):
         data.add(id_, units, None, "hotjass v0.9.0", provenance="unavailable", dimensions=dims, reason=reason)
 
 
-def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None, provenance=None):
+def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None, provenance=None,
+                 prescribed_thermal=False):
     """Adapt a solved HotJassModel snapshot and OperatingPoint.
 
     Supply CurrentDrive and a scalar scan only if already evaluated for the
@@ -867,7 +882,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
     }
     _operating_point(data, op, cfg, delayed, fields)
     _profiles(data, op, cfg, delayed, thermal_flag)
-    _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces)
+    _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces,
+                        prescribed=prescribed_thermal)
     _beam_balance(data, op, components, delayed, by_line)
     _current_results(data, op, current, cfg, by_line, area, surfaces)
     _unavailable(data)
@@ -877,7 +893,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         backend_version=__version__ if provider is None else model.backend_version,
         fidelity=provider or "reduced_0.5D",
         run_kind="operating_point" if scan_result is None else "operating_point_with_density_scan",
-        coupling="stationary_power_balance_prescribed_geometry", feasible=bool(op.feasible),
+        coupling=("prescribed_profiles_prescribed_geometry" if prescribed_thermal else
+                  "stationary_power_balance_prescribed_geometry"), feasible=bool(op.feasible),
         infeasible_reason=op.infeasible_reason, applicability=thermal_flag[0], applicability_reason=thermal_flag[1],
         effective_inputs=_freeze({
             "plasma": asdict(model.plasma), "tokamak": asdict(cfg), "operating_density_m3": op.ne0_m3,
@@ -888,7 +905,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "geometry": provider or "prescribed_elliptical_geometry",
             **({"slowing_down_contract": "hotjass_0.9.0"} if provider else {}),
             **({"scan_geometry": "reduced_0.5D"} if scan_result is not None and provider else {}),
-            "plasma": "profile_corrected_0D" if cfg.profile_averaging else "flat_0D",
+            "plasma": ("prescribed_1D" if prescribed_thermal else
+                       "profile_corrected_0D" if cfg.profile_averaging else "flat_0D"),
             "electron_confinement": cfg.tau_Ee_mode, "ion_confinement": cfg.tau_Ei_mode,
             "stopping_by_component": {part.id: beam.shine_through_model for part, (_, beam) in zip(parts, components)},
             "prompt_orbit": cfg.orbit_model if cfg.enable_orbit_loss else "off",
@@ -902,6 +920,7 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         }),
         numerical=NumericalMetadata(
             ("hotjass stationary balance with reduced geometry" if provider is None else
+             "BeamPlasma prescribed thermal profiles with reduced loss models" if prescribed_thermal else
              "BeamPlasma stationary balance with prescribed equilibrium and reduced loss models"),
             settings=_freeze({"profile_points": len(op.rho_profile), "deposition_points": len(op.deposition_rho)}),
             residual_quantity_ids=tuple(key for key in data.quantities if key.startswith("balance.")),

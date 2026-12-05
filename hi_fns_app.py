@@ -36,7 +36,7 @@ from matplotlib.sankey import Sankey
 from PIL import Image
 
 from beamplasma import MillerBoundary, MillerEquilibrium
-from beamplasma.operating_point import EquilibriumModel
+from operating_point_model import operating_point_model
 from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass, thermal_fit_applicability
@@ -1627,9 +1627,7 @@ class HIJassApp(ctk.CTk):
     def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings,
                 equilibrium=DEFAULT_EQUILIBRIUM):
         try:
-            point_model = model
-            if equilibrium != DEFAULT_EQUILIBRIUM:
-                point_model = EquilibriumModel(model, EQUILIBRIUM_MODELS[equilibrium])
+            point_model = operating_point_model(model, EQUILIBRIUM_MODELS[equilibrium])
             scan = model.density_scan()
             # v0.9.0 exports useful birth power and net heating for the scan.
             # Their balance gives the delayed loss without a second solve.

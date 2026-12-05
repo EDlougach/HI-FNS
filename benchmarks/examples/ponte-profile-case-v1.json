@@ -1,0 +1,138 @@
+{
+  "format": "hi-fns-profile-case",
+  "schema_version": 1,
+  "case_id": "ponte-stage1",
+  "equilibrium": "reduced_0.5D",
+  "thermal_mode": "power_balance",
+  "plasma": {
+    "major_radius": 0.65,
+    "minor_radius": 0.35,
+    "elongation": 2.2,
+    "triangularity": -0.4,
+    "centrepost_radius": -1.0,
+    "effective_charge": 1.5,
+    "toroidal_field": 1.5,
+    "plasma_current": 1500000.0,
+    "deuterium_fraction": 0.2,
+    "tritium_fraction": 0.8,
+    "hydrogen_fraction": 0.0,
+    "tauE_e": 0.03,
+    "tauE_i": 0.03,
+    "alpha_heating": true,
+    "f_alpha": 0.0,
+    "p_ecrh_MW": 2.0,
+    "ecrh_f_e": 1.0,
+    "p_icrh_MW": 2.5,
+    "icrh_f_e": 0.5,
+    "icrh_f_i": 0.5,
+    "tau_Ee_mode": "kaye_nstx_hmode",
+    "tau_Ei_mode": "kaye_nstx_hmode",
+    "tauE_enhancement": 0.0,
+    "enable_orbit_loss": true,
+    "orbit_loss_co_current": true,
+    "orbit_model": "st_pphi",
+    "profile_averaging": true,
+    "cx_loss_fraction": 0.0,
+    "cx_model": "manual_fraction",
+    "cx_n0_over_ne": 1e-05,
+    "cx_n0_lcfs_over_ne": 0.02,
+    "rotation_model": "off",
+    "manual_v_phi_m_s": 0.0,
+    "tau_phi_over_tauEi": 1.0,
+    "orbit_loss_deposition": "consistent",
+    "delayed_loss_factor": 0.0,
+    "cm_energy_correction": false,
+    "enable_beam_beam": false,
+    "enable_equipartition": true,
+    "q0": 1.0,
+    "ip_sign": 1.0,
+    "bt_sign": 1.0
+  },
+  "beams": [
+    {
+      "species": "D",
+      "power_MW": 10.0,
+      "beam_energy_keV": 120.0,
+      "beam_width": 0.35,
+      "beam_shift": 0.12,
+      "injection_angle_deg": 25.0,
+      "shine_through_fraction": 0.08,
+      "tangent_R_m": 0.65,
+      "tangent_Z_m": 0.0,
+      "shine_through_model": "suzuki",
+      "manual_shine_through_fraction": 0.01,
+      "co_current": true,
+      "energy_fractions": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "beam_width_m": 0.0,
+      "beam_height_m": 0.0,
+      "vertical_angle_deg": 0.0
+    },
+    {
+      "species": "T",
+      "power_MW": 0.0,
+      "beam_energy_keV": 180.0,
+      "beam_width": 0.35,
+      "beam_shift": 0.12,
+      "injection_angle_deg": 25.0,
+      "shine_through_fraction": 0.08,
+      "tangent_R_m": 0.65,
+      "tangent_Z_m": 0.0,
+      "shine_through_model": "suzuki",
+      "manual_shine_through_fraction": 0.01,
+      "co_current": false,
+      "energy_fractions": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "beam_width_m": 0.0,
+      "beam_height_m": 0.0,
+      "vertical_angle_deg": 0.0
+    }
+  ],
+  "profiles": {
+    "coordinate": "sqrt_enclosed_volume_fraction",
+    "units": {
+      "rho": "1",
+      "ne": "m^-3",
+      "Te": "keV",
+      "Ti": "keV"
+    },
+    "rho": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      0.9,
+      1.0
+    ],
+    "ne": [
+      1.33e+20,
+      1.2827899705440672e+20,
+      1.1321030188151728e+20,
+      8.37142427451563e+19,
+      5.247514623202033e+19,
+      0.0
+    ],
+    "Te": [
+      3.0,
+      2.8125,
+      2.25,
+      1.3125,
+      0.5699999999999998,
+      0.0
+    ],
+    "Ti": [
+      4.0,
+      3.338716667731248,
+      1.7874402317698708,
+      0.3951832712660972,
+      0.03824459568470079,
+      0.0
+    ]
+  }
+}
