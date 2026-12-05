@@ -24,7 +24,7 @@ The top-level object has `format: "hi-fns-profile-case"`,
 
 | Field | Contract |
 |---|---|
-| `equilibrium` | `reduced_0.5D`, `analytical_miller`, or `calculated_2d`. |
+| `equilibrium` | `reduced_0.5D`, `analytical_miller`, or `calculated_2d`. See [Stage 2](STAGE2.md) for additional modes. |
 | `thermal_mode` | `power_balance` or `prescribed`. |
 | `plasma` | Native `PlasmaParams` keys. Supply `major_radius` and `minor_radius` in m, `elongation`, `triangularity`, `plasma_current` magnitude in A, `toroidal_field` magnitude in T, and separate `ip_sign` and `bt_sign`. Also supply the thermal `hydrogen_fraction`, `deuterium_fraction`, and `tritium_fraction`, summing to one, and `effective_charge`. Other accepted settings use the native names and defaults. The profile arrays own the density and peaking inputs. |
 | `beams` | One or more `BeamParams` objects. Each requires `species` (H, D, or T), `power_MW`, and `beam_energy_keV`. Optional `energy_fractions` split power among full, half, and third energy. Use zero MW for a thermal-only calculation. |

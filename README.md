@@ -57,4 +57,5 @@ The Results tab includes isotope particle balance, fast-ion energy and pressure 
 - [Permanent numerical benchmark](benchmarks/preset_scan.py) · [Tk acceptance suite](benchmarks/release_acceptance.py)
 - [Equilibrium upgrade Stage 0 baseline and checks](benchmarks/STAGE0.md)
 - [Stage 1 headless profile-case interface](benchmarks/STAGE1.md)
+- [Stage 2 equilibrium inputs](benchmarks/STAGE2.md)
 - [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

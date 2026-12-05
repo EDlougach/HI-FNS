@@ -3,7 +3,9 @@
 from beamplasma.operating_point import EquilibriumModel
 
 
-def operating_point_model(model, provider):
+def operating_point_model(model, provider, *, equilibrium=None):
     if provider == "reduced_0.5D":
         return model
-    return EquilibriumModel(model, provider)
+    if equilibrium is None:
+        return EquilibriumModel(model, provider)
+    return EquilibriumModel(model, provider, equilibrium=equilibrium)

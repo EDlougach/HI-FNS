@@ -12,13 +12,14 @@ from hotjass.core import BeamParams, HotJassModel, PlasmaParams
 
 from hotjass_results import from_hotjass
 from operating_point_model import operating_point_model
+from profile_equilibrium import STAGE2_PROVIDERS, resolve_equilibrium
 from scientific_results_export import atomic_output, scientific_document
 
 FORMAT = "hi-fns-profile-case"
 RESULT_FORMAT = "hi-fns-profile-case-result"
 SCHEMA_VERSION = 1
 UNITS = {"rho": "1", "ne": "m^-3", "Te": "keV", "Ti": "keV"}
-PROVIDERS = {"reduced_0.5D", "analytical_miller", "calculated_2d"}
+PROVIDERS = {"reduced_0.5D", "analytical_miller", "calculated_2d"} | STAGE2_PROVIDERS
 GEOMETRY = {"major_radius", "minor_radius", "elongation", "triangularity",
             "plasma_current", "ip_sign", "toroidal_field", "bt_sign"}
 PLASMA_REQUIRED = GEOMETRY | {"hydrogen_fraction", "deuterium_fraction", "tritium_fraction", "effective_charge"}
@@ -172,14 +173,14 @@ def native_peaking(rho, values, field):
     return exponent / 2
 
 
-def run_profile_case(case):
+def run_profile_case(case, *, base_dir=None):
     """Return a versioned result for a JSON-compatible input object."""
     case_id = case.get("case_id") if isinstance(case, dict) else None
     envelope = {"format": RESULT_FORMAT, "schema_version": SCHEMA_VERSION,
                 "case_id": case_id if isinstance(case_id, str) else None}
     try:
         object_fields(case, "$", {"format", "schema_version", "case_id", "equilibrium",
-                                  "thermal_mode", "plasma", "beams", "profiles"})
+                                  "thermal_mode", "plasma", "beams", "profiles"}, {"equilibrium_input"})
         if case["format"] != FORMAT or type(case["schema_version"]) is not int or case["schema_version"] != SCHEMA_VERSION:
             raise CaseError("$", "Expected hi-fns-profile-case schema version 1.")
         if not isinstance(case_id, str) or not case_id.strip():
@@ -209,7 +210,19 @@ def run_profile_case(case):
             plasma.profile_averaging = True
             plasma.density_peaking = plasma.temp_peaking = plasma.temp_peaking_i = 0.0
 
-        model = operating_point_model(HotJassModel(plasma, beams), provider)
+        equilibrium = diagnostics = None
+        if provider in STAGE2_PROVIDERS:
+            try:
+                equilibrium, diagnostics = resolve_equilibrium(provider, case.get("equilibrium_input"),
+                                                              plasma, base_dir)
+            except ImportError as error:
+                raise CaseError("equilibrium", "Install BeamPlasma with the Stage 2 equilibrium API.",
+                                "dependency_missing") from error
+            except (ValueError, TypeError, OSError, OverflowError) as error:
+                raise CaseError("equilibrium_input", str(error), "equilibrium_failed") from error
+        elif "equilibrium_input" in case:
+            raise CaseError("equilibrium_input", "This equilibrium mode does not take external inputs.")
+        model = operating_point_model(HotJassModel(plasma, beams), provider, equilibrium=equilibrium)
         if mode == "prescribed":
             solve = getattr(model, "prescribed_profile_point", None)
             if solve is None:
@@ -219,7 +232,7 @@ def run_profile_case(case):
         else:
             point = model.operating_point()
 
-        effective = {"plasma": asdict(plasma), "beams": [asdict(beam) for beam in beams],
+        effective = {"plasma": asdict(model.plasma), "beams": [asdict(beam) for beam in beams],
                      "beam_components": [dict(asdict(beam), beamline_index=i) for i, beam in model.beam_components()],
                      "profiles": case["profiles"], "thermal_mode": mode, "equilibrium": provider,
                      "temperature_amplitudes": "prescribed" if mode == "prescribed" else "solved"}
@@ -231,6 +244,9 @@ def run_profile_case(case):
         result = {**envelope, "status": "ok" if point.feasible else "infeasible",
                   "versions": {name: version(name) for name in ("hotjass", "beamplasma")},
                   "effective_inputs": effective, "scientific": scientific_document(snapshot)}
+        if diagnostics is not None:
+            effective["equilibrium_input"] = case["equilibrium_input"]
+            result["equilibrium_diagnostics"] = diagnostics
         if not point.feasible:
             result["error"] = {"code": "infeasible", "message": point.infeasible_reason}
         return result
@@ -247,7 +263,8 @@ def read_case(path):
         raise ValueError(f"{value} is not valid JSON.")
 
     try:
-        return run_profile_case(json.loads(path.read_text(encoding="utf-8"), parse_constant=invalid_constant))
+        return run_profile_case(json.loads(path.read_text(encoding="utf-8"), parse_constant=invalid_constant),
+                                base_dir=path.parent)
     except (OSError, ValueError) as error:
         return {"format": RESULT_FORMAT, "schema_version": SCHEMA_VERSION, "case_id": None,
                 "status": "error", "error": {"code": "invalid_document", "message": str(error)}}
