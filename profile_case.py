@@ -161,6 +161,36 @@ def profile_arrays(profiles):
     return arrays
 
 
+def thermal_background(data):
+    object_fields(data, "background", {"axis_order", "sample_location", "units", "r_m", "z_m",
+                                       "ne", "Te", "Ti"}, {"valid"})
+    if data["axis_order"] != ["Z", "R"] or data["sample_location"] != "nodes":
+        raise CaseError("background", "Expected nodal maps in [Z,R] order.")
+    units = {"R": "m", "Z": "m", **{key: UNITS[key] for key in ("ne", "Te", "Ti")}}
+    if data["units"] != units:
+        raise CaseError("background.units", f"Expected {units}.")
+    try:
+        from beamplasma.background import ThermalBackground
+    except ImportError as error:
+        raise CaseError("background", "Install BeamPlasma with the Stage 3 thermal-map API.",
+                        "dependency_missing") from error
+    try:
+        def numeric(values, path, *, masked=False):
+            if isinstance(values, list):
+                return [numeric(item, path, masked=masked) for item in values]
+            if values is None and masked:
+                return np.nan
+            return number(values, path)
+
+        return ThermalBackground(
+            *(numeric(data[key], f"background.{key}", masked=key in ("ne", "Te", "Ti"))
+              for key in ("r_m", "z_m", "ne", "Te", "Ti")), valid=data.get("valid"))
+    except (ValueError, TypeError) as error:
+        if isinstance(error, CaseError):
+            raise
+        raise CaseError("background", str(error)) from error
+
+
 def native_peaking(rho, values, field):
     """Recover the native exponent exactly to the exchange tolerance."""
     base = 1 - rho**2
@@ -180,7 +210,8 @@ def run_profile_case(case, *, base_dir=None):
                 "case_id": case_id if isinstance(case_id, str) else None}
     try:
         object_fields(case, "$", {"format", "schema_version", "case_id", "equilibrium",
-                                  "thermal_mode", "plasma", "beams", "profiles"}, {"equilibrium_input"})
+                                  "thermal_mode", "plasma", "beams"},
+                      {"equilibrium_input", "profiles", "background", "feedback"})
         if case["format"] != FORMAT or type(case["schema_version"]) is not int or case["schema_version"] != SCHEMA_VERSION:
             raise CaseError("$", "Expected hi-fns-profile-case schema version 1.")
         if not isinstance(case_id, str) or not case_id.strip():
@@ -191,8 +222,19 @@ def run_profile_case(case, *, base_dir=None):
         if mode not in ("power_balance", "prescribed"):
             raise CaseError("thermal_mode", "Expected power_balance or prescribed.")
         plasma, beams = plasma_parameters(case["plasma"]), beam_parameters(case["beams"])
-        profiles = profile_arrays(case["profiles"])
-        plasma.central_density = float(profiles["ne"][0])
+        use_background = "background" in case
+        if use_background == ("profiles" in case):
+            raise CaseError("$", "Supply exactly one of profiles or background.")
+        if use_background and mode != "prescribed":
+            raise CaseError("thermal_mode", "R-Z backgrounds require prescribed thermal mode.", "unsupported_mode")
+        request_feedback = case.get("feedback", False)
+        if type(request_feedback) is not bool:
+            raise CaseError("feedback", "Expected a boolean.")
+        if request_feedback and provider == "reduced_0.5D":
+            raise CaseError("feedback", "Equilibrium feedback requires a BeamPlasma provider.", "unsupported_mode")
+        profiles = None if use_background else profile_arrays(case["profiles"])
+        if profiles is not None:
+            plasma.central_density = float(profiles["ne"][0])
         if mode == "power_balance":
             plasma.density_peaking, plasma.temp_peaking, plasma.temp_peaking_i = (
                 native_peaking(profiles["rho"], profiles[key], f"profiles.{key}")
@@ -223,7 +265,22 @@ def run_profile_case(case, *, base_dir=None):
         elif "equilibrium_input" in case:
             raise CaseError("equilibrium_input", "This equilibrium mode does not take external inputs.")
         model = operating_point_model(HotJassModel(plasma, beams), provider, equilibrium=equilibrium)
-        if mode == "prescribed":
+        feedback = None
+        if use_background or request_feedback:
+            step = getattr(model, "profile_step", None)
+            if step is None:
+                raise CaseError("feedback", "Install BeamPlasma with the Stage 3 feedback API.",
+                                "dependency_missing")
+            background = thermal_background(case["background"]) if use_background else None
+            try:
+                point, current, feedback = step(
+                    profiles=tuple(profiles[key] for key in UNITS)
+                    if mode == "prescribed" and profiles is not None else None, background=background)
+            except ValueError as error:
+                if background is None:
+                    raise
+                raise CaseError("background", str(error), "background_failed") from error
+        elif mode == "prescribed":
             solve = getattr(model, "prescribed_profile_point", None)
             if solve is None:
                 raise CaseError("thermal_mode", "Install BeamPlasma with the Stage 1 prescribed-profile API.",
@@ -232,11 +289,17 @@ def run_profile_case(case, *, base_dir=None):
         else:
             point = model.operating_point()
 
+        if use_background:
+            model.plasma.central_density = float(point.ne0_m3)
         effective = {"plasma": asdict(model.plasma), "beams": [asdict(beam) for beam in beams],
                      "beam_components": [dict(asdict(beam), beamline_index=i) for i, beam in model.beam_components()],
-                     "profiles": case["profiles"], "thermal_mode": mode, "equilibrium": provider,
+                     "thermal_mode": mode, "equilibrium": provider,
                      "temperature_amplitudes": "prescribed" if mode == "prescribed" else "solved"}
-        current = model.current_drive(point) if point.feasible else None
+        input_name = "background" if use_background else "profiles"
+        effective[input_name] = case[input_name]
+        effective["plasma"]["central_density"] = point.ne0_m3
+        if feedback is None:
+            current = model.current_drive(point) if point.feasible else None
         snapshot = from_hotjass(model, point, current=current, run_id=case_id, device=case_id,
                                 prescribed_thermal=mode == "prescribed",
                                 provenance={"profile_case_schema_version": SCHEMA_VERSION,
@@ -244,6 +307,8 @@ def run_profile_case(case, *, base_dir=None):
         result = {**envelope, "status": "ok" if point.feasible else "infeasible",
                   "versions": {name: version(name) for name in ("hotjass", "beamplasma")},
                   "effective_inputs": effective, "scientific": scientific_document(snapshot)}
+        if feedback is not None:
+            result["feedback"] = feedback
         if diagnostics is not None:
             effective["equilibrium_input"] = case["equilibrium_input"]
             result["equilibrium_diagnostics"] = diagnostics
