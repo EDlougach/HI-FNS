@@ -63,8 +63,74 @@ class TrackingAcceptance(unittest.TestCase):
                 np.testing.assert_allclose(raw * base.beams[0].beam_energy_keV * KEV_J,
                                            op.P_capt_w, rtol=1e-12)
                 np.testing.assert_allclose(np.sum(result["fields"]["density"] * volume), result["phase_space"].sum())
+                for row, key in zip(result["radial_moments"], ("density", "p_parallel", "p_perp")):
+                    np.testing.assert_allclose(row @ result["shell_volume"], np.sum(result["fields"][key] * volume))
                 np.testing.assert_allclose(np.sum(result["radial_heat"] * result["shell_volume"], axis=1),
                                            [ledger["electron_W"], ledger["ion_W"]])
                 stopped = track_beam(*args, checkpoint=lambda: False, publish=lambda _: None)
                 self.assertTrue(np.all(stopped["outcomes"] == "pending"))
                 self.assertEqual(stopped["ledger"]["electron_W"], 0)
+
+    def test_controlled_sampling_and_drift_energy_ledger(self):
+        from dataclasses import replace
+        from beamplasma.tracking import track_beam
+
+        base = desktop_model(Path(__file__).resolve().parents[1] / "hi_fns_app.py", "PONTE")
+        beam = replace(base.beams[0], beam_width_m=.08, beam_height_m=.06)
+        model = EquilibriumModel(base, "analytical_miller")
+        op = model.operating_point()
+        background = (op.rho_profile, op.ne_profile_m3, op.Te_profile_keV,
+                      op.Ti_profile_keV, op.n_fuel_profile_m3)
+        common = dict(checkpoint=lambda: True, publish=lambda _: None, ray_count=3,
+                      drift_horizon_fraction=1e-6)
+        coarse = track_beam(base.plasma, beam, model.provider, background, [op.f_capture[0]],
+                            step_m=.3, **common)
+        fine = track_beam(base.plasma, beam, model.provider, background, [op.f_capture[0]],
+                          step_m=.15, **common)
+        self.assertEqual(fine["ray_count"], 3)
+        self.assertGreater(len(fine["markers"]), len(coarse["markers"]))
+        self.assertGreater(fine["radial_moments"][0].sum(), 0)
+        ledger = fine["ledger"]
+        self.assertGreater(ledger["horizon_W"], 0)
+        self.assertAlmostEqual(ledger["retained_W"],
+                               sum(ledger[key] for key in ("electron_W", "ion_W", "thermalization_W",
+                                                           "lcfs_W", "horizon_W", "unresolved_W")), places=5)
+
+    def test_fraction_scales_each_marker_at_birth(self):
+        from types import SimpleNamespace
+        from beamplasma.track_drifts import drift_track
+
+        unit = np.array([0., 0., 1.])
+        zeros = np.zeros(3)
+        field = SimpleNamespace(dr=100., dz=100., magnetic=lambda _: unit,
+                                guiding_field=lambda _: (1., unit, zeros, zeros),
+                                signed_distance=lambda _: 1.)
+        model = SimpleNamespace(equilibrium=SimpleNamespace(rho=lambda r, z: r / 2),
+                                volume_radius=lambda rho: rho)
+        background = ([0., 1.], [1e20, 3e20], [4., 4.], [2., 2.], [0., 0.])
+        for r, energy in ((1.5, 100.), (1.5, 50.), (0.5, 100.)):
+            with self.subTest(r=r, energy=energy):
+                marker = (r, 0., 0., 0., 1.)
+                spec = SimpleNamespace(Eb_keV=energy, species="D")
+                density = (1 + r) * 1e20
+                slowdown = (physics.thermalization_time(density, 4., energy, "D")
+                            - physics.thermalization_time(density, 4., 2., "D"))
+                for fraction in (0., .25, 1.):
+                    progress = []
+                    samples, outcome, remaining, _ = drift_track(
+                        field, model, marker, spec, background, None, horizon_fraction=fraction,
+                        progress=lambda *update: progress.append(update))
+                    np.testing.assert_allclose(sum(s[7] for s in samples), fraction * slowdown, rtol=2e-6)
+                    if fraction == 1:
+                        self.assertIn(outcome, ("thermal", "horizon"))
+                        np.testing.assert_allclose(remaining, 2., rtol=2e-5)
+                    else:
+                        self.assertEqual(outcome, "horizon")
+                    if fraction == 0:
+                        self.assertFalse(samples)
+                        self.assertFalse(progress)
+                        self.assertEqual(remaining, energy)
+                    else:
+                        self.assertTrue(any(stage == "integrating" and 0 < time < limit
+                                            for stage, time, limit in progress))
+                        self.assertEqual(progress[-1][0], "sampling")

@@ -3,4 +3,4 @@ matplotlib>=3.8.0
 numpy>=1.26.0
 # Shared physics libraries pinned to a release tag or exact commit.
 hotjass @ git+https://github.com/EDlougach/hotjass@v0.9.0
-beamplasma @ git+https://github.com/EDlougach/BeamPlasma@0caabf531f7188b12a75c5482144310862910294
+beamplasma @ git+https://github.com/EDlougach/BeamPlasma@40c0f17da5694caee73fac72ad036effc154e8d1

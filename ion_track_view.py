@@ -2,14 +2,24 @@
 
 from copy import deepcopy
 from importlib.util import find_spec
+from inspect import signature
 import multiprocessing as mp
 from time import monotonic
 
 import customtkinter as ctk
 import numpy as np
+from hotjass import physics
 
 
-def run_tracker(pipe, running, stopped, args):
+def radial_mean_energy(moments):
+    """Residence-weighted energy per particle in each volume-radius shell."""
+    density, parallel, perpendicular = moments
+    energy_density = parallel / 2 + perpendicular
+    return np.divide(energy_density, density * (1e3 * physics.E_CHARGE),
+                     out=np.full_like(energy_density, np.nan, dtype=float), where=density > 0)
+
+
+def run_tracker(pipe, running, stopped, args, settings):
     """Spawn entry point. Exchange progress and results without touching Tk."""
     try:
         from beamplasma.tracking import track_beam
@@ -26,13 +36,13 @@ def run_tracker(pipe, running, stopped, args):
         def publish(result):
             nonlocal last_update, has_tracked_data
             now = monotonic()
-            populated = np.any(np.isin(result["outcomes"], ("passing", "trapped", "axis")))
+            populated = np.any(np.isin(result["outcomes"], ("passing", "trapped", "axis", "thermal", "lcfs", "horizon")))
             if now - last_update >= 0.4 or (populated and not has_tracked_data):
                 pipe.send(("progress", result))
                 last_update = now
                 has_tracked_data = populated
 
-        pipe.send(("result", track_beam(*args, checkpoint=checkpoint, publish=publish)))
+        pipe.send(("result", track_beam(*args, checkpoint=checkpoint, publish=publish, **settings)))
     except Exception as error:
         pipe.send(("error", str(error)))
     finally:
@@ -49,9 +59,14 @@ class IonTrackView(ctk.CTkFrame):
         self.errors = {}
         self.final_lines = set()
         self.snapshot = None
+        self.reference_moments = None
         self.running = self.stopped = None
         self.state = "idle"
-        self.tracker_available = find_spec("beamplasma.tracking") is not None
+        self.tracker_available = False
+        if find_spec("beamplasma.track_drifts") is not None:
+            from beamplasma.tracking import track_beam
+
+            self.tracker_available = "drift_horizon_fraction" in signature(track_beam).parameters
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", pady=4)
         self.start_button, self.pause_button, self.stop_button = (
@@ -59,14 +74,35 @@ class IonTrackView(ctk.CTkFrame):
             for label, action in (("Start", self.start), ("Pause", self.pause), ("Stop", self.stop)))
         for button in (self.start_button, self.pause_button, self.stop_button):
             button.pack(side="left", padx=4)
+        self.ray_entry = ctk.CTkEntry(bar, width=82, placeholder_text="Auto")
+        self.step_entry = ctk.CTkEntry(bar, width=82, placeholder_text="Auto")
+        for label, entry in (("Rays / beam", self.ray_entry), ("Step [mm]", self.step_entry)):
+            ctk.CTkLabel(bar, text=label).pack(side="left", padx=(8, 3))
+            entry.pack(side="left")
+        self.drifts = ctk.CTkCheckBox(bar, text="Radial drifts", command=self._update_sampling_controls)
+        self.drifts.pack(side="left", padx=8)
+        self.horizon_entry = ctk.CTkEntry(bar, width=84, placeholder_text="0–1")
+        self.horizon_label = ctk.CTkLabel(bar, text="Horizon fraction")
         self.status = ctk.CTkLabel(self, text="Run a Miller or Calculated 2D operating point to track beam ions.",
                                    anchor="w", justify="left", wraplength=680)
         self.status.pack(fill="x", padx=6)
+        self.horizon_hint = ctk.CTkLabel(
+            self, text="The limit is this fraction of the time to slow from birth energy to local ion temperature, "
+                       "estimated at each birth position. 0 gives zero orbit residence.",
+            anchor="w", justify="left", wraplength=680)
+        self._update_sampling_controls()
         self.view = ctk.StringVar(value="Progress")
         ctk.CTkSegmentedButton(self, variable=self.view,
                                values=["Progress", "Births", "Pressure", "Residence", "Energy–pitch", "Comparison"],
                                command=lambda _: self.draw()).pack(pady=5)
+        self.comparison_view = ctk.StringVar(value="Heating")
+        self.comparison_selector = ctk.CTkSegmentedButton(
+            self, variable=self.comparison_view, values=["Heating", "Density and pressure"],
+            command=lambda _: self.draw())
+        self.comparison_selector.pack(pady=(0, 4))
+        self.comparison_selector.pack_forget()
         self.figure, self.canvas, holder = app._plot_area(self, figsize=(9, 5))
+        self.plot_holder = holder
         holder.pack(fill="both", expand=True)
         self.update_snapshot()
 
@@ -80,14 +116,45 @@ class IonTrackView(ctk.CTkFrame):
         self.stop_button.configure(state="normal" if self.state in ("running", "paused") else "disabled")
         if self.snapshot is None:
             if not self.tracker_available:
-                self.status.configure(text="Track needs a newer BeamPlasma. Launch with ./run_hi_fns.sh "
-                                      "from a checkout alongside the updated BeamPlasma.")
+                self.status.configure(text="Track needs the pinned BeamPlasma version. "
+                                      "Launch with ./run_hi_fns.sh to install it.")
             elif ready:
                 self.status.configure(text=f"{result.device} · {result.equilibrium} · Ready")
             else:
                 self.status.configure(text="Select Analytical Miller or Calculated 2D and press RUN before starting Track.")
         elif result is not self.snapshot and not self.workers:
             self._show_status()
+
+    def _update_sampling_controls(self):
+        for widget in (self.ray_entry, self.step_entry, self.drifts, self.horizon_entry):
+            widget.configure(state="disabled" if self.workers else "normal")
+        if self.drifts.get():
+            self.horizon_label.pack(side="left", padx=(4, 3))
+            self.horizon_entry.pack(side="left")
+            self.horizon_hint.pack(after=self.status, fill="x", padx=6)
+        else:
+            self.horizon_entry.pack_forget()
+            self.horizon_label.pack_forget()
+            self.horizon_hint.pack_forget()
+
+    def _sampling_settings(self):
+        rays, step = self.ray_entry.get().strip(), self.step_entry.get().strip()
+        ray_count = int(rays) if rays else None
+        step_mm = float(step) if step else None
+        horizon_fraction = None
+        if self.drifts.get():
+            try:
+                horizon_fraction = float(self.horizon_entry.get())
+            except ValueError:
+                raise ValueError("Enter a GC horizon fraction from 0 to 1.") from None
+            if not 0 <= horizon_fraction <= 1:
+                raise ValueError("The GC horizon fraction must be between 0 and 1.")
+        if ray_count is not None and not 1 <= ray_count <= 1000:
+            raise ValueError("Rays per beam must be an integer from 1 to 1000.")
+        if step_mm is not None and (not np.isfinite(step_mm) or step_mm < .1):
+            raise ValueError("Birth step must be at least 0.1 mm.")
+        return dict(ray_count=ray_count, step_m=None if step_mm is None else step_mm * 1e-3,
+                    drift_horizon_fraction=horizon_fraction)
 
     def start(self):
         if self.state == "paused":
@@ -111,7 +178,13 @@ class IonTrackView(ctk.CTkFrame):
         if not active:
             self.status.configure(text="The solved operating point has no active NBI beam.")
             return
+        try:
+            settings = self._sampling_settings()
+        except ValueError as error:
+            self.status.configure(text=f"Invalid Track settings · {error}")
+            return
         self.snapshot = result
+        self.reference_moments = None
         self.data = [{}, {}]
         self.errors = {}
         self.final_lines.clear()
@@ -131,7 +204,7 @@ class IonTrackView(ctk.CTkFrame):
                         if group == i]
             args = deepcopy((result.model.plasma, beam, result.model.provider, background, captures))
             process = self.context.Process(target=run_tracker,
-                                           args=(sender, self.running, self.stopped, args), daemon=True)
+                                           args=(sender, self.running, self.stopped, args, settings), daemon=True)
             try:
                 process.start()
             except (OSError, RuntimeError) as error:
@@ -143,6 +216,7 @@ class IonTrackView(ctk.CTkFrame):
                 sender.close()
         if not self.workers:
             self.state = "failed"
+        self._update_sampling_controls()
         self._show_status()
         self.draw()
         if self.workers:
@@ -182,11 +256,14 @@ class IonTrackView(ctk.CTkFrame):
                     break
                 if kind == "error":
                     self.errors[line] = data
+                    changed = True
                 else:
+                    old = self.data[line]
+                    changed |= (kind == "result" or not old
+                                or not np.array_equal(old["outcomes"], data["outcomes"]))
                     self.data[line] = data
                     if kind == "result":
                         self.final_lines.add(line)
-                changed = True
             if exited:
                 process.join()
                 if line not in self.final_lines and line not in self.errors:
@@ -198,6 +275,7 @@ class IonTrackView(ctk.CTkFrame):
         if not self.workers:
             self.state = "stopped" if self.state == "stopping" else "failed" if self.errors else "complete"
             self.running = self.stopped = None
+            self._update_sampling_controls()
         self._show_status()
         if changed and self.app._current_visible_tab() == "Track":
             self.draw(immediate=True)
@@ -208,15 +286,31 @@ class IonTrackView(ctk.CTkFrame):
         parts = [self.state.capitalize()]
         if self.snapshot is not None:
             parts.append(f"{self.snapshot.device} · {self.snapshot.equilibrium}")
+        horizon = next((data.get("drift_horizon_fraction") for data in self.data if data), None)
+        if horizon is not None:
+            parts.append(f"GC drifts · {horizon * 100:g}% of estimated slowing-down time")
         for i, data in enumerate(self.data):
             if data:
                 pending = np.isin(data["outcomes"], ("pending", "tracking"))
                 unresolved = np.count_nonzero(data["outcomes"] == "unresolved")
+                crossings = np.count_nonzero(data["outcomes"] == "lcfs")
+                timed_out = np.count_nonzero(data["outcomes"] == "horizon")
+                excursion = (f" · max Δρ {data['peak_excursion']:.3g}"
+                             if data.get("drift_horizon_fraction") is not None else "")
                 weight = data["retained_rate_s"]
-                done = np.isin(data["outcomes"], ("passing", "trapped", "axis"))
+                done = np.isin(data["outcomes"], ("passing", "trapped", "axis", "thermal", "lcfs", "horizon"))
                 progress = f" · {weight[done].sum()/weight.sum():.0%} of retained rate tracked" if weight.sum() else ""
-                parts.append(f"NBI {i + 1} {np.count_nonzero(~pending)}/{len(pending)}{progress}"
-                             + (f" · {unresolved} unresolved" if unresolved else ""))
+                parts.append(f"NBI {i + 1} · {data.get('ray_count', 0)} rays · {np.count_nonzero(~pending)}/{len(pending)} markers processed{progress}"
+                             + (f" · {unresolved} unresolved" if unresolved else "")
+                             + (f" · {crossings} LCFS" if crossings else "")
+                             + (f" · {timed_out} at horizon" if timed_out else "") + excursion)
+                orbit = data.get("active_orbit")
+                if orbit:
+                    stage = "Integrating" if orbit["stage"] == "integrating" else "Sampling"
+                    parts.append(f"NBI {i + 1} · {stage} marker {orbit['marker']} ({orbit['energy_keV']:g} keV) · "
+                                 f"{orbit['elapsed_s'] * 1e3:.3g}/{orbit['horizon_s'] * 1e3:.3g} ms")
+            elif i in self.workers and i not in self.errors:
+                parts.append(f"NBI {i + 1} · Preparing markers and equilibrium")
         if self.state in ("stopping", "stopped", "failed"):
             parts.append("Partial result")
         if self.app.last_result is not self.snapshot:
@@ -235,9 +329,20 @@ class IonTrackView(ctk.CTkFrame):
             fig.suptitle("Partial tracking results", fontsize=10)
         view = self.view.get()
         if view == "Comparison":
-            self._draw_comparison(fig.add_subplot(211))
-            self._draw_radial_comparison(fig.add_subplot(212))
+            self.comparison_selector.pack(before=self.plot_holder, pady=(0, 4))
+            if self.comparison_view.get() == "Density and pressure":
+                self._draw_moment_comparison(fig)
+            else:
+                self._draw_comparison(fig.add_subplot(211))
+                self._draw_radial_comparison(fig.add_subplot(212))
+        elif view == "Energy–pitch":
+            self.comparison_selector.pack_forget()
+            for index in range(2):
+                data = self.data[index]
+                self._draw_single(fig.add_subplot(2, 2, index + 1), fig, view, data, index)
+                self._draw_radial_energy(fig.add_subplot(2, 2, index + 3), data, index)
         else:
+            self.comparison_selector.pack_forget()
             columns = 2 if view in ("Births", "Pressure", "Residence") else 1
             for index in range(2):
                 data = self.data[index]
@@ -307,8 +412,8 @@ class IonTrackView(ctk.CTkFrame):
             face = f"C{component % 10}"
             outcomes = data["outcomes"]
             pending = selected & (outcomes == "pending")
-            complete = selected & np.isin(outcomes, ("axis", "passing", "trapped"))
-            rejected = selected & np.isin(outcomes, ("rejected", "unresolved"))
+            complete = selected & np.isin(outcomes, ("axis", "passing", "trapped", "thermal", "horizon"))
+            rejected = selected & np.isin(outcomes, ("rejected", "unresolved", "lcfs"))
             tracking = selected & (outcomes == "tracking")
             ax.scatter(*markers[pending].T, marker="o", s=18, edgecolors=face, facecolors="none")
             ax.scatter(*markers[complete].T, marker="o", s=18, c=face)
@@ -318,8 +423,18 @@ class IonTrackView(ctk.CTkFrame):
                        label=f"{data['component_energy_keV'][component]:g} keV")
         if len(data["component"]):
             ax.legend(loc="upper right", fontsize=8)
-        ax.text(.02, .02, "Open pending · Filled tracked · Faded rejected or unresolved",
+        ax.text(.02, .02, "Open pending · Outlined active · Filled tracked · Faded excluded",
                 transform=ax.transAxes, fontsize=7)
+
+    def _draw_radial_energy(self, ax, data, index):
+        if "radial_moments" not in data:
+            self._empty(ax, index)
+            return
+        ax.stairs(radial_mean_energy(np.asarray(data["radial_moments"])), data["radial_edges"],
+                  baseline=None, color=f"C{index}")
+        ax.set(title=f"NBI {index + 1} radial mean energy", xlabel="Volume radius",
+               ylabel="Mean energy [keV]", xlim=(0, 1))
+        ax.grid(alpha=.25)
 
     def _draw_comparison(self, ax):
         finished = [data for data in self.data if "ledger" in data]
@@ -330,15 +445,19 @@ class IonTrackView(ctk.CTkFrame):
             return
         op = self.snapshot.op
         channels = ["electron_W", "ion_W", "thermalization_W"]
+        labels = ["Electrons", "Ions", "At thermal cutoff"]
+        if any(data.get("drift_horizon_fraction") is not None for data in finished):
+            channels += ["lcfs_W", "horizon_W"]
+            labels += ["LCFS crossing", "At time limit"]
         tracked = np.array([sum(data["ledger"][key] for data in finished) for key in channels]) / 1e6
-        ax.bar(np.arange(3) + .17, tracked, .34, label="Track after prompt loss")
+        ax.bar(np.arange(len(labels)) + .17, tracked, .34, label="Track after prompt loss")
         ax.bar(np.arange(2) - .17, [op.P_e_w / 1e6, op.P_i_w / 1e6], .34,
                label="Operating point with CX and delayed loss settings")
-        ax.set(xticks=np.arange(3), xticklabels=["Electrons", "Ions", "At thermal cutoff"], ylabel="Power [MW]")
+        ax.set(xticks=np.arange(len(labels)), xticklabels=labels, ylabel="Power [MW]")
         ax.legend()
         summaries = [sum(data["ledger"][key] for data in finished) for key in ("dt_reactions_s", "dd_reactions_s")]
         torque = sum(np.sum(data["fields"]["torque"] * data["volume"]) for data in finished)
-        closed = sum(sum(data["ledger"][key] for key in ("electron_W", "ion_W", "thermalization_W", "unresolved_W"))
+        closed = sum(sum(data["ledger"][key] for key in ("electron_W", "ion_W", "thermalization_W", "unresolved_W", "lcfs_W", "horizon_W"))
                      for data in finished)
         remaining = sum(data["ledger"]["retained_W"] for data in finished) - closed
         ax.set_title(f"Track beam-target D–T {summaries[0]:.3g}/s · D–D {summaries[1]:.3g}/s\n"
@@ -362,3 +481,39 @@ class IonTrackView(ctk.CTkFrame):
                           label=f"{label} operating point")
         ax.set(xlabel="Volume radius", ylabel="Heating [W m⁻³]")
         ax.legend(ncol=2, fontsize=8)
+
+
+    def _draw_moment_comparison(self, fig):
+        tracked = [data for data in self.data if "radial_moments" in data]
+        if self.snapshot is None:
+            ax = fig.add_subplot(111)
+            ax.set_axis_off()
+            ax.text(.5, .5, "Start a Track run to compare density and pressure.", ha="center")
+            return
+        if self.reference_moments is None:
+            self.reference_moments = self.app._fast_ions(self.snapshot)
+        reference = self.reference_moments
+        grid = reference.grids.get("deposition_rho")
+        if any(data.get("drift_horizon_fraction") is not None for data in tracked):
+            partial = "Partial · " if self.workers or self.state in ("stopped", "failed") else ""
+            fig.suptitle(partial + "Finite-horizon GC residence and reconstructed operating point", fontsize=10)
+        if tracked:
+            density, parallel, perpendicular = sum(data["radial_moments"] for data in tracked)
+            profiles = (density, parallel, perpendicular, (parallel + 2 * perpendicular) / 3)
+        else:
+            profiles = [None] * 4
+        for ax, key, label, unit, scale, profile in zip(
+            fig.subplots(2, 2).flat,
+            ("density", "pressure_parallel", "pressure_perpendicular", "pressure_kinetic"),
+            ("Fast-ion density", "Parallel pressure", "Perpendicular pressure", "Scalar kinetic pressure"),
+            ("10¹⁹ m⁻³", "kPa", "kPa", "kPa"), (1e19, 1e3, 1e3, 1e3), profiles,
+        ):
+            quantity = reference.quantities[f"reconstructed.total.profile.{key}"]
+            if grid is not None and quantity.values is not None:
+                ax.plot(grid.coordinates[0].values, np.asarray(quantity.values) / scale,
+                        linestyle="--", label="Profiles → Fast Ions")
+            if profile is not None:
+                ax.stairs(profile / scale, tracked[0]["radial_edges"], label="Track")
+            ax.set(title=label, xlabel="Volume radius", ylabel=unit, xlim=(0, 1))
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(fontsize=8)
