@@ -142,11 +142,16 @@ class TrackingAcceptance(unittest.TestCase):
                 slowdown = (physics.thermalization_time(density, 4., energy, "D")
                             - physics.thermalization_time(density, 4., 2., "D"))
                 for fraction in (0., .25, 1.):
-                    progress = []
+                    progress, diagnostics = [], {}
                     samples, outcome, remaining, _ = drift_track(
                         field, model, marker, spec, background, None, horizon_fraction=fraction,
-                        progress=lambda *update: progress.append(update))
-                    np.testing.assert_allclose(sum(s[7] for s in samples), fraction * slowdown, rtol=2e-6)
+                        progress=lambda *update: progress.append(update), diagnostics=diagnostics)
+                    elapsed = sum(s[7] for s in samples)
+                    np.testing.assert_allclose(elapsed, fraction * slowdown, rtol=2e-6)
+                    self.assertAlmostEqual(diagnostics["elapsed_s"], elapsed)
+                    self.assertEqual(diagnostics["accepted_steps"], len(samples))
+                    self.assertEqual(diagnostics["rhs_calls"] == 0, fraction == 0)
+                    np.testing.assert_allclose(diagnostics["terminal_kinetic_keV"], remaining, rtol=2e-5)
                     if fraction == 1:
                         self.assertIn(outcome, ("thermal", "horizon"))
                         np.testing.assert_allclose(remaining, 2., rtol=2e-5)

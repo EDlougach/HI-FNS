@@ -91,6 +91,67 @@ when the marker finishes.
   operating-point NBCD and rotation models supply the shielded current and
   momentum-transport closure.
 
+## PONTE direct-GC baseline
+
+Run the Stage 1 benchmark with the matching local BeamPlasma checkout installed
+in HI-FNS's virtual environment:
+
+```sh
+.venv/bin/python -E -s -m benchmarks.ponte_direct_gc --study --output ponte-gc.json
+```
+
+The benchmark uses the coupling guide's 5 MW PONTE setup at fixed 10 ms
+confinement. It uses both the analytical Miller field and the accepted
+current-fit field from the same operating point. Each field has five
+deterministic 120 keV deuterium launches. Co- and counter-passing launch with
+pitch +0.94 and -0.94. The trapped launch has pitch -0.20. The barely trapped
+launch has pitch +0.54 on Miller and +0.50 on the fitted field, close to the
+passing side at +0.55 and +0.51 respectively. The near-loss launch starts
+just inside the LCFS with an outward orbit. The report stores the exact launch
+coordinates and direction used at every refinement level.
+
+The default 0.10 μs horizon measures a short orbit segment. The fixture name
+describes the launch, and the reported orbit class describes the transit or
+pitch reversal actually observed within the requested time. For an orbit-scale
+reference, choose one launch and extend the same physical time in every
+refinement run:
+
+```sh
+.venv/bin/python -E -s -m benchmarks.ponte_direct_gc --provider fitted --marker co-passing --horizon-us 4 --study
+```
+
+Model and field setup, integration and tallying are timed separately. The JSON
+includes RHS calls, accepted steps, termination time and reason, independent
+terminal kinetic energy, the energy ledger, and per-shell residence, pressure,
+heating and signed current for a launch rate of one ion per second.
+
+With `--study`, **tighter** tests solver tolerance and the timestep cap on
+the nominal field grid. **finer_field** refines the field grid at the tighter
+settings and keeps the same absolute cap. For a fitted equilibrium this
+resamples the same resolved field. Review the two comparisons separately.
+The provisional checks require matching termination and observed orbit type,
+terminal positions within 1 mm, termination times within 1%, terminal
+kinetic energy within 0.1% of the birth energy, and at most 2% normalized
+shellwise L1 change in each radial tally. A **check** flag identifies outputs
+that require further refinement or a review of the error budget. Use
+`--refinement 4` to test a larger refinement on selected launches.
+
+### Recorded 0.10 μs reference
+
+The [Stage 1 report](results/ponte-direct-gc-stage1.json) records the first
+run on both fields. The eight interior launches passed both short-window
+refinement comparisons. Both near-loss launches terminated at the LCFS.
+Tighter solver settings agreed with the nominal crossing times. Refining
+the field grid moved the Miller crossing from 53.61 to 48.51 ns and the fitted
+crossing from 9.59 to 17.07 ns. Further fitted-field refinements at factors 4
+and 8 gave 12.26 and 11.29 ns. The loss timing still needs a converged
+near-boundary field reference for accuracy claims.
+
+The 4 μs fitted-field co-passing run observed a full transit at all three
+settings and passed both refinement comparisons. The largest shellwise L1
+change was 0.21% under solver refinement and 0.17% under field refinement.
+The nominal run took 4,277 steps and about 60 seconds on the reference host.
+
 ## Manual beam feedback
 
 Solve a feasible Miller or Calculated 2D operating point and open

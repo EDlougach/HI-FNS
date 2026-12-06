@@ -24,11 +24,29 @@ SMOOTHING = 0.05
 RELAXATION = 0.25
 
 
-def run_example(sequence):
+def ponte_model(power_mw):
+    """Build the lower-pressure PONTE scenario from the desktop preset."""
     app_source = Path(__file__).resolve().parents[1] / "hi_fns_app.py"
     preset = desktop_model(app_source, "PONTE")
     plasma = replace(preset.plasma, tau_Ee_mode="fixed", tau_Ei_mode="fixed",
                      tauE_e=TAU_S, tauE_i=TAU_S, alpha_heating=False, p_ecrh_MW=0, p_icrh_MW=0)
+    return HotJassModel(plasma, [replace(preset.beams[0], power_MW=power_mw), preset.beams[1]])
+
+
+def prepare_ponte_feedback(model, op, previous_fit=None):
+    """Prepare the guide's one-step feedback fit from a solved PONTE point."""
+    current = model.current_drive(op)
+    scientific = from_hotjass(model, op, current=current, device="PONTE")
+    moments = calculate_fast_ion_moments(scientific, retain_residence=True)
+    source = SimpleNamespace(model=model, op=op, device="PONTE", beam_feedback_fit=previous_fit,
+                             equilibrium_name="Analytical Miller" if previous_fit is None else "Beam feedback fit")
+    raw = operating_point_profiles(source, moments, current)
+    return prepare_profiles(raw, raw, source, current, SMOOTHING, RELAXATION)
+
+
+def run_example(sequence):
+    preset = ponte_model(POWERS_MW[0])
+    plasma = preset.plasma
     prior = None
     prior_power = None
     rows = []
@@ -43,13 +61,7 @@ def run_example(sequence):
         op = model.operating_point()
         if not op.feasible:
             raise RuntimeError(f"{power:g} MW source operating point: {op.infeasible_reason}")
-        current = model.current_drive(op)
-        scientific = from_hotjass(model, op, current=current, device="PONTE")
-        moments = calculate_fast_ion_moments(scientific, retain_residence=True)
-        source = SimpleNamespace(model=model, op=op, device="PONTE", beam_feedback_fit=previous_fit,
-                                 equilibrium_name="Analytical Miller" if previous_fit is None else "Beam feedback fit")
-        raw = operating_point_profiles(source, moments, current)
-        prepared = prepare_profiles(raw, raw, source, current, SMOOTHING, RELAXATION)
+        prepared = prepare_ponte_feedback(model, op, previous_fit)
         area = prepared["area_m2"]
         candidate = solve_feedback_model(model, prepared["fit"])
         candidate_op = candidate.operating_point()
