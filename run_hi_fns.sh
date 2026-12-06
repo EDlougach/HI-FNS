@@ -11,12 +11,29 @@ if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
 fi
 
 if [ ! -d "$VENV_DIR" ]; then
-  python3 -m venv "$VENV_DIR"
+  python3 -E -s -m venv "$VENV_DIR"
 fi
 
-source "$VENV_DIR/bin/activate"
+# Resolve a user-supplied relative checkout before changing directories.
+if [ -z "${BEAMPLASMA_DIR:-}" ] && [ -f "$SCRIPT_DIR/../BeamPlasma/pyproject.toml" ] \
+  && [ -f "$SCRIPT_DIR/../BeamPlasma/beamplasma/__init__.py" ]; then
+  BEAMPLASMA_DIR="$SCRIPT_DIR/../BeamPlasma"
+fi
+if [ -n "${BEAMPLASMA_DIR:-}" ]; then
+  if [ ! -f "$BEAMPLASMA_DIR/pyproject.toml" ] || [ ! -f "$BEAMPLASMA_DIR/beamplasma/__init__.py" ]; then
+    printf 'BeamPlasma checkout not found at %s\n' "$BEAMPLASMA_DIR" >&2
+    exit 1
+  fi
+  BEAMPLASMA_DIR="$(cd -- "$BEAMPLASMA_DIR" && pwd)"
+fi
 
-python -m pip install --upgrade pip >/dev/null 2>&1 || true
-python -m pip install -r "$SCRIPT_DIR/requirements.txt"
+cd "$SCRIPT_DIR"
+PYTHON="$VENV_DIR/bin/python"
+"$PYTHON" -E -s -m pip install --upgrade pip >/dev/null 2>&1 || true
+if [ -n "${BEAMPLASMA_DIR:-}" ]; then
+  "$PYTHON" -E -s -m pip install -r requirements-common.txt -e "$BEAMPLASMA_DIR"
+else
+  "$PYTHON" -E -s -m pip install -r requirements.txt
+fi
 
-python "$SCRIPT_DIR/hi_fns_app.py"
+exec "$PYTHON" -E -s hi_fns_app.py

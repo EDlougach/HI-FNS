@@ -9,14 +9,20 @@ from time import monotonic
 import customtkinter as ctk
 import numpy as np
 from hotjass import physics
+from matplotlib import colormaps
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import Normalize
 
 
 def radial_mean_energy(moments):
     """Residence-weighted energy per particle in each volume-radius shell."""
     density, parallel, perpendicular = moments
     energy_density = parallel / 2 + perpendicular
-    return np.divide(energy_density, density * (1e3 * physics.E_CHARGE),
-                     out=np.full_like(energy_density, np.nan, dtype=float), where=density > 0)
+    return _population_mean(energy_density, density * (1e3 * physics.E_CHARGE))
+
+
+def _population_mean(numerator, density):
+    return np.divide(numerator, density, out=np.full_like(density, np.nan, dtype=float), where=density > 0)
 
 
 def run_tracker(pipe, running, stopped, args, settings):
@@ -93,11 +99,11 @@ class IonTrackView(ctk.CTkFrame):
         self._update_sampling_controls()
         self.view = ctk.StringVar(value="Progress")
         ctk.CTkSegmentedButton(self, variable=self.view,
-                               values=["Progress", "Births", "Pressure", "Residence", "Energy–pitch", "Comparison"],
+                               values=["Progress", "Births", "Orbits", "Pressure", "Residence", "Energy–pitch", "Comparison"],
                                command=lambda _: self.draw()).pack(pady=5)
         self.comparison_view = ctk.StringVar(value="Heating")
         self.comparison_selector = ctk.CTkSegmentedButton(
-            self, variable=self.comparison_view, values=["Heating", "Density and pressure"],
+            self, variable=self.comparison_view, values=["Heating", "Density and pressure", "Energy and velocity", "Current and NBCD"],
             command=lambda _: self.draw())
         self.comparison_selector.pack(pady=(0, 4))
         self.comparison_selector.pack_forget()
@@ -330,11 +336,19 @@ class IonTrackView(ctk.CTkFrame):
         view = self.view.get()
         if view == "Comparison":
             self.comparison_selector.pack(before=self.plot_holder, pady=(0, 4))
-            if self.comparison_view.get() == "Density and pressure":
+            comparison = self.comparison_view.get()
+            if comparison == "Density and pressure":
                 self._draw_moment_comparison(fig)
+            elif comparison == "Energy and velocity":
+                self._draw_energy_velocity_comparison(fig)
+            elif comparison == "Current and NBCD":
+                self._draw_current_comparison(fig.add_subplot(111))
             else:
                 self._draw_comparison(fig.add_subplot(211))
                 self._draw_radial_comparison(fig.add_subplot(212))
+        elif view == "Orbits":
+            self.comparison_selector.pack_forget()
+            self._draw_orbits(fig)
         elif view == "Energy–pitch":
             self.comparison_selector.pack_forget()
             for index in range(2):
@@ -360,6 +374,8 @@ class IonTrackView(ctk.CTkFrame):
                         ax.set(title=f"NBI {index + 1} radial births", xlabel="Volume radius",
                                ylabel="Birth rate [m⁻³ s⁻¹]")
                         ax.legend()
+                    elif view == "Births" and "raw_rate_s" in data:
+                        self._draw_birth_markers(ax, fig, data, index)
                     else:
                         key, label = (("raw_birth", "Raw birth rate [m⁻³ s⁻¹]") if view == "Births"
                                       else ("density", "Fast-ion density [m⁻³]") if view == "Residence" and column == 0
@@ -405,6 +421,9 @@ class IonTrackView(ctk.CTkFrame):
             fig.colorbar(mesh, ax=ax, label="Particles per bin")
             ax.set(xlabel="Signed pitch along B", ylabel="Energy [keV]")
             return
+        if "raw_rate_s" in data:
+            self._draw_birth_markers(ax, fig, data, index, progress=True)
+            return
         self._cross_section(ax, data)
         for component in np.unique(data["component"]):
             selected = data["component"] == component
@@ -425,6 +444,61 @@ class IonTrackView(ctk.CTkFrame):
             ax.legend(loc="upper right", fontsize=8)
         ax.text(.02, .02, "Open pending · Outlined active · Filled tracked · Faded excluded",
                 transform=ax.transAxes, fontsize=7)
+
+    def _draw_birth_markers(self, ax, fig, data, index, *, progress=False):
+        self._cross_section(ax, data)
+        ax.set_title(f"NBI {index + 1}")
+        maximum = max((item["raw_rate_s"].max(initial=0) for item in self.data if "raw_rate_s" in item),
+                      default=0)
+        if maximum <= 0:
+            ax.text(.5, .5, "No weighted births", ha="center", transform=ax.transAxes)
+            return
+        weights = data["raw_rate_s"] / maximum
+        cmap = colormaps["viridis"]
+        if progress:
+            outcomes = data["outcomes"]
+            for selected, symbol, size, label in (
+                (outcomes == "pending", "o", 18, "Pending"),
+                (outcomes == "tracking", "D", 32, "Active"),
+                (np.isin(outcomes, ("axis", "passing", "trapped", "thermal", "horizon")), ".", 22, "Tracked"),
+                (np.isin(outcomes, ("rejected", "unresolved", "lcfs")), "x", 18, "Excluded or lost"),
+            ):
+                if symbol == "o":
+                    ax.scatter(*data["markers"][selected].T, marker=symbol, s=size,
+                               facecolors="none", edgecolors=cmap(weights[selected]), label=label)
+                else:
+                    ax.scatter(*data["markers"][selected].T, marker=symbol, s=size,
+                               c=cmap(weights[selected]), label=label)
+            ax.legend(loc="upper right", fontsize=7)
+        else:
+            order = np.argsort(weights)
+            ax.scatter(*data["markers"][order].T, s=12, c=cmap(weights[order]), linewidths=0)
+        fig.colorbar(ScalarMappable(norm=Normalize(0, 1), cmap=cmap), ax=ax,
+                     label="Birth rate / strongest marker")
+
+    def _draw_orbits(self, fig):
+        axes = fig.subplots(2, 2)
+        for index, data in enumerate(self.data):
+            for row, kind in enumerate(("passing", "trapped")):
+                ax = axes[row, index]
+                if not data:
+                    self._empty(ax, index)
+                    continue
+                self._cross_section(ax, data)
+                mode = "GC" if data.get("drift_horizon_fraction") is not None else "Fixed-surface"
+                ax.set_title(f"NBI {index + 1} · {mode} · {kind}")
+                paths = data.get("orbits", {}).get(kind, ())
+                for orbit in paths:
+                    line, = ax.plot(*orbit["rz_m"].T, lw=1.1,
+                                    label=f"#{orbit['marker']} · {orbit['energy_keV']:g} keV")
+                    ax.plot(*orbit["rz_m"][0], marker=".", color=line.get_color())
+                if paths:
+                    ax.legend(fontsize=7)
+                else:
+                    message = ("No classifiable trajectory yet" if "orbits" in data
+                               else "Orbit samples require the updated BeamPlasma tracker")
+                    ax.text(.5, .06, message, ha="center", transform=ax.transAxes, fontsize=8,
+                            bbox=dict(facecolor=ax.get_facecolor(), edgecolor="none", alpha=.85))
 
     def _draw_radial_energy(self, ax, data, index):
         if "radial_moments" not in data:
@@ -482,6 +556,81 @@ class IonTrackView(ctk.CTkFrame):
         ax.set(xlabel="Volume radius", ylabel="Heating [W m⁻³]")
         ax.legend(ncol=2, fontsize=8)
 
+
+    def _draw_energy_velocity_comparison(self, fig):
+        axes = fig.subplots(2, 1, sharex=True)
+        for ax, title, unit in zip(axes, ("Mean fast-ion energy", "Mean parallel velocity along B"),
+                                   ("keV", "km/s")):
+            ax.set(title=title, ylabel=unit, xlim=(0, 1))
+            ax.grid(alpha=.25)
+        axes[-1].set_xlabel("Volume radius")
+        if self.snapshot is None:
+            axes[0].text(.5, .5, "Start a Track run to compare with the operating point.",
+                         ha="center", transform=axes[0].transAxes)
+            return
+        if self.reference_moments is None:
+            self.reference_moments = self.app._fast_ions(self.snapshot)
+        reference = self.reference_moments
+        grid = reference.grids.get("deposition_rho")
+        if grid is not None:
+            rho = grid.coordinates[0].values
+            energy = reference.quantities["reconstructed.total.profile.mean_energy"].values
+            if energy is not None:
+                axes[0].plot(rho, np.asarray(energy, dtype=float), "--", label="Operating point")
+            density = reference.quantities["reconstructed.total.profile.density"].values
+            current = self.app._current_drive(self.snapshot)
+            if density is not None and current is not None and len(current.j_fast_per_beam):
+                plasma = self.snapshot.model.plasma
+                density = np.interp(current.rho, rho, np.asarray(density, dtype=float), left=np.nan, right=np.nan)
+                flux = np.sum(current.j_fast_per_beam, axis=0) * plasma.ip_sign * plasma.bt_sign / physics.E_CHARGE
+                axes[1].plot(current.rho, _population_mean(flux, density) / 1e3, "--",
+                             label="Operating point · NBCD streaming proxy")
+        tracked = [data for data in self.data if "radial_moments" in data]
+        if tracked:
+            moments = sum(data["radial_moments"] for data in tracked)
+            edges = tracked[0]["radial_edges"]
+            axes[0].stairs(radial_mean_energy(moments), edges, baseline=None, label="Track")
+            if all("radial_parallel_flux" in data for data in tracked):
+                flux = sum(data["radial_parallel_flux"] for data in tracked)
+                axes[1].stairs(_population_mean(flux, moments[0]) / 1e3, edges, baseline=None, label="Track")
+            else:
+                axes[1].text(.5, .08, "Track velocity requires the updated BeamPlasma tracker",
+                             ha="center", transform=axes[1].transAxes, fontsize=8)
+        for ax in axes:
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(fontsize=8)
+
+    def _draw_current_comparison(self, ax):
+        ax.set(title="Co-current-positive toroidal current density", xlabel="Volume radius",
+               ylabel="Current density [kA m⁻²]", xlim=(0, 1))
+        ax.axhline(0, color=".6", lw=.6)
+        ax.grid(alpha=.25)
+        if self.snapshot is None:
+            ax.text(.5, .5, "Start a Track run to compare with the operating point.",
+                    ha="center", transform=ax.transAxes)
+            return
+        current = self.app._current_drive(self.snapshot)
+        if current is not None:
+            if len(current.j_fast_per_beam):
+                ax.plot(current.rho, np.sum(current.j_fast_per_beam, axis=0) / 1e3, "--",
+                        label="Operating point · unshielded FI")
+            ax.plot(current.rho, np.asarray(current.j_nb) / 1e3, "--",
+                    label="Operating point · shielded NBCD")
+        tracked = [data for data in self.data if "radial_moments" in data]
+        if tracked and all("radial_j_phi" in data for data in tracked):
+            edges = np.asarray(tracked[0]["radial_edges"])
+            j_phi = sum(data["radial_j_phi"] for data in tracked) * self.snapshot.model.plasma.ip_sign
+            ax.stairs(j_phi / 1e3, edges, baseline=None, label="Track · unshielded FI streaming")
+            if current is not None and len(current.shielding) == len(current.rho):
+                centres = (edges[:-1] + edges[1:]) / 2
+                shielding = np.interp(centres, current.rho, current.shielding)
+                ax.stairs(j_phi * shielding / 1e3, edges, baseline=None,
+                          label="Track · operating-point shielding")
+        elif tracked:
+            ax.text(.5, .08, "Track current requires the updated BeamPlasma tracker",
+                    ha="center", transform=ax.transAxes, fontsize=8)
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend(fontsize=8)
 
     def _draw_moment_comparison(self, fig):
         tracked = [data for data in self.data if "radial_moments" in data]

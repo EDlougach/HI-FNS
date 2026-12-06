@@ -40,6 +40,21 @@ class TrackingAcceptance(unittest.TestCase):
         self.assertEqual(refined_kind, kind)
         np.testing.assert_allclose(trapped[:, 4].sum(), refined[:, 4].sum(), rtol=.03)
 
+    def test_gc_projection_uses_observed_transits_and_reversals(self):
+        from beamplasma.tracking import _gc_projection
+
+        angle = np.linspace(0, 2.1 * np.pi, 700)
+        points = np.column_stack((1 + .2 * np.cos(angle), .4 * np.sin(angle)))
+        samples = np.column_stack((points, np.zeros((len(points), 2)), np.ones(len(points))))
+        kind, projection = _gc_projection(samples, points[0], (1., 0.))
+        self.assertEqual(kind, "passing")
+        self.assertLess(len(projection), len(samples))
+        self.assertIsNone(_gc_projection(samples[:20], points[0], (1., 0.))[0])
+        samples[90:180, 4] = -1
+        kind, projection = _gc_projection(samples[:200], points[0], (1., 0.))
+        self.assertEqual(kind, "trapped")
+        self.assertEqual(len(projection), 182)
+
     def test_pencil_beam_ledgers_at_solved_capture(self):
         from beamplasma.tracking import KEV_J, track_beam
 
@@ -60,6 +75,14 @@ class TrackingAcceptance(unittest.TestCase):
                                        sum(ledger[key] for key in ("electron_W", "ion_W", "thermalization_W")),
                                        places=5)
                 raw = np.sum(result["fields"]["raw_birth"] * volume)
+                np.testing.assert_allclose(result["raw_rate_s"].sum(), raw)
+                np.testing.assert_allclose(result["radial_j_phi"] @ result["shell_volume"],
+                                           np.sum(result["fields"]["j_phi"] * volume))
+                for kind, orbits in result["orbits"].items():
+                    self.assertLessEqual(len(orbits), 4)
+                    for orbit in orbits:
+                        self.assertEqual(result["outcomes"][orbit["marker"] - 1], kind)
+                        self.assertLessEqual(len(orbit["rz_m"]), 512)
                 np.testing.assert_allclose(raw * base.beams[0].beam_energy_keV * KEV_J,
                                            op.P_capt_w, rtol=1e-12)
                 np.testing.assert_allclose(np.sum(result["fields"]["density"] * volume), result["phase_space"].sum())
@@ -90,6 +113,9 @@ class TrackingAcceptance(unittest.TestCase):
         self.assertEqual(fine["ray_count"], 3)
         self.assertGreater(len(fine["markers"]), len(coarse["markers"]))
         self.assertGreater(fine["radial_moments"][0].sum(), 0)
+        np.testing.assert_allclose(fine["radial_j_phi"] @ fine["shell_volume"],
+                                   np.sum(fine["fields"]["j_phi"] * fine["volume"]))
+        self.assertTrue(np.all(np.isfinite(fine["radial_parallel_flux"])))
         ledger = fine["ledger"]
         self.assertGreater(ledger["horizon_W"], 0)
         self.assertAlmostEqual(ledger["retained_W"],

@@ -36,7 +36,7 @@ python3 -m venv .venv
 
 After installation, run the last command to start the application directly without the launcher's installation step. For a curated source archive, extract it, enter the extracted directory, and use the same launcher. The archive uses the application's built-in feedback-bar icon.
 
-When developing BeamPlasma alongside HI-FNS, use `.venv/bin/python -m pip install -e ../BeamPlasma` in the same environment. To adopt a new BeamPlasma release for all installs, update its pin in `requirements.txt`.
+The launchers install a sibling `BeamPlasma` checkout in editable mode when present. Set `BEAMPLASMA_DIR` to the checkout path to use a different location or folder name. The launchers ignore Python environment variables and user-site packages so the app and its tracking workers use the virtual environment. For manual setup with the sibling checkout, run `.venv/bin/python -m pip install -r requirements-common.txt -e ../BeamPlasma`. Standalone installs use the BeamPlasma pin in `requirements.txt`.
 
 ## First calculation
 

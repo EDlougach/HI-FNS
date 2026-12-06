@@ -1,6 +1,3 @@
-customtkinter>=5.2.2
-matplotlib>=3.8.0
-numpy>=1.26.0
-# Shared physics libraries pinned to a release tag or exact commit.
-hotjass @ git+https://github.com/EDlougach/hotjass@v0.9.0
-beamplasma @ git+https://github.com/EDlougach/BeamPlasma@40c0f17da5694caee73fac72ad036effc154e8d1
+-r requirements-common.txt
+# BeamPlasma revision for standalone installs.
+beamplasma @ git+https://github.com/EDlougach/BeamPlasma@d17e9c0d939714cabe301478baee744e87702e6f

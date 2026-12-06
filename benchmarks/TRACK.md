@@ -1,7 +1,9 @@
 # Deterministic beam-ion tracking
 
-The desktop **Track** tab uses the BeamPlasma revision pinned in
-`requirements.txt`. The Linux launcher installs that revision.
+The desktop **Track** tab uses the BeamPlasma installed in HI-FNS's virtual
+environment. The launchers use a sibling checkout named `BeamPlasma` (or the
+checkout specified by `BEAMPLASMA_DIR`) when available. Standalone installs
+use the pin in `requirements.txt`.
 
 ```sh
 ./run_hi_fns.sh
