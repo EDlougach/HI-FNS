@@ -152,6 +152,41 @@ settings and passed both refinement comparisons. The largest shellwise L1
 change was 0.21% under solver refinement and 0.17% under field refinement.
 The nominal run took 4,277 steps and about 60 seconds on the reference host.
 
+## Stage 2 direct-GC radial lookup
+
+Track uses a screened volume-radius table on Analytical Miller equilibria.
+Each cached interior cell is checked against exact radius evaluations at
+interior and edge-midpoint samples. The axis region, the LCFS halo,
+unverified cells, and residence samples close to a radial shell edge use
+exact lookup. The LCFS event keeps its existing field and boundary data.
+The thermal event uses exact radius whenever the marker energy is low
+enough for a thermal crossing. Fitted and other grid equilibria use exact
+radial lookup in Track.
+
+Use the matching Stage 2 BeamPlasma checkout to compare both lookups at the
+same field, marker, timestep settings, and horizon:
+
+```sh
+.venv/bin/python -E -s -m benchmarks.ponte_direct_gc --provider miller --compare-lookup --output ponte-gc-lookup.json
+```
+
+The report separates table preparation from tracking time and includes
+lookup hit counts and the same radial and termination comparisons as the
+Stage 1 refinement study. In the 0.10 μs PONTE tests, the four interior
+Miller launches ran 4.1–5.2× faster in the tracking phase, with the largest
+normalized shellwise L1 change below 0.004%. Building the table took
+about 1.2 seconds on that host and is shared across the beamline's markers.
+The near-loss launch used zero cached radius values and retained its
+reference crossing. This optimization leaves the Stage 1 near-boundary
+field-refinement limitation in place.
+
+For the 5.2 μs co-passing transit, add `--marker co-passing --horizon-us 5.2`
+to the comparison command. The exact run took 235.5 seconds and the cached
+run took 141.9 seconds (1.66× faster), with another 1.6 seconds for table
+preparation. The cache served 33.5% of radius lookups. Both runs completed
+6,449 steps with the same passing classification. The largest normalized
+shellwise L1 change was 0.00063%, and the end positions differed by 2.5 nm.
+
 ## Manual beam feedback
 
 Solve a feasible Miller or Calculated 2D operating point and open

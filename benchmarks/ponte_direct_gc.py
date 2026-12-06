@@ -137,16 +137,16 @@ def _model_and_background(provider):
                    op.Ti_profile_keV, op.n_fuel_profile_m3)
 
 
-def _execute(provider, cases, horizon_s, refinement):
+def _execute(provider, cases, horizon_s, refinement, compare_lookup):
     start = perf_counter()
     model, background = _model_and_background(provider)
     model_s = perf_counter() - start
     spec = model._beam_specs()[0]
     if spec.Eb_keV != ENERGY_KEV or spec.species != "D":
         raise RuntimeError("The benchmark expects PONTE's full-energy 120 keV deuterium component.")
-    fields = {}
-    levels = {}
+    fields, lookups, levels = {}, {}, {}
     runs = {case: {} for case in cases}
+    cached_runs = {case: {} for case in cases}
     settings = [("nominal", 1, dict(rtol=2e-6, atol=1e-8, max_step_scale=1.))]
     if refinement > 1:
         tight = dict(rtol=2e-6 / refinement**2, atol=1e-8 / refinement**2)
@@ -155,10 +155,15 @@ def _execute(provider, cases, horizon_s, refinement):
     for level, factor, controls in settings:
         if factor not in fields:
             started = perf_counter()
-            field = OrbitField(_field_grid(model, refinement=factor))
+            field_grid = _field_grid(model, refinement=factor)
+            field = OrbitField(field_grid)
             fields[factor] = field
             grid = [len(field.r), len(field.z)]
             levels[level] = dict(field_preparation_s=perf_counter() - started, field_nodes_rz=grid)
+            if compare_lookup:
+                started = perf_counter()
+                lookups[factor] = track_drifts.VolumeRadiusLookup(field_grid, model, RADIAL_EDGES)
+                levels[level]["lookup_preparation_s"] = perf_counter() - started
         else:
             field = fields[factor]
             levels[level] = dict(field_preparation_s=None, field_nodes_rz=[len(field.r), len(field.z)])
@@ -174,6 +179,14 @@ def _execute(provider, cases, horizon_s, refinement):
             if detail is None:
                 detail = f"{result['accepted_steps']:6d} steps  {result['outcome']}"
             print(f"{provider:6s}  {level:11s}  {case:16s}  {result['tracking_s']:8.3f} s  {detail}", flush=True)
+            if compare_lookup:
+                cached = _run_marker(field, model, background, spec, launches[case], horizon_s,
+                                     dict(controls, radial_lookup=lookups[factor]))
+                cached_runs[case][level] = cached
+                comparison = _compare(result, cached)
+                print(f"{provider:6s}  {level:11s}  {case:16s}  cached {cached['tracking_s']:8.3f} s  "
+                      f"{result['tracking_s'] / cached['tracking_s']:.2f}×  "
+                      f"{'stable' if comparison['stable'] else 'check'}", flush=True)
 
     comparisons = {}
     if refinement > 1:
@@ -187,11 +200,20 @@ def _execute(provider, cases, horizon_s, refinement):
                     detail = f"radial L1 max {worst:.2%}"
                 print(f"{provider:6s}  {case:16s}  {stage:9s}  "
                       f"{'stable' if comparison['stable'] else 'check'}  {detail}", flush=True)
-    return dict(model_preparation_s=model_s, axis_m=list(model.equilibrium.axis),
-                signed_ip_A=model.plasma.ip_sign * model.plasma.plasma_current,
-                shell_volume_m3=(model.plasma_volume() * np.diff(RADIAL_EDGES**2)).tolist(),
-                levels=levels, launches={case: launches[case] for case in cases}, runs=runs,
-                comparisons=comparisons)
+    report = dict(model_preparation_s=model_s, axis_m=list(model.equilibrium.axis),
+                  signed_ip_A=model.plasma.ip_sign * model.plasma.plasma_current,
+                  shell_volume_m3=(model.plasma_volume() * np.diff(RADIAL_EDGES**2)).tolist(),
+                  levels=levels, launches={case: launches[case] for case in cases}, runs=runs,
+                  comparisons=comparisons)
+    if compare_lookup:
+        report["cached_runs"] = cached_runs
+        report["lookup_comparisons"] = {
+            case: {level: dict(_compare(exact, cached_runs[case][level]),
+                               speedup=exact["tracking_s"] / cached_runs[case][level]["tracking_s"])
+                   for level, exact in runs[case].items()}
+            for case in cases
+        }
+    return report
 
 
 def main():
@@ -205,10 +227,14 @@ def main():
                         help="Repeat each marker with tighter solver settings, then with a finer field grid.")
     parser.add_argument("--refinement", type=int, default=2,
                         help="Step and field refinement factor for the study (default: 2).")
+    parser.add_argument("--compare-lookup", action="store_true",
+                        help="Also run the Stage 2 cached radial lookup on each selected trajectory.")
     parser.add_argument("--output", type=Path, help="Optional JSON report path.")
     args = parser.parse_args()
     if "diagnostics" not in signature(track_drifts.drift_track).parameters:
         parser.error("Use the matching local BeamPlasma checkout with direct-GC benchmark diagnostics.")
+    if args.compare_lookup and not hasattr(track_drifts, "VolumeRadiusLookup"):
+        parser.error("--compare-lookup requires the matching Stage 2 BeamPlasma checkout.")
     if not np.isfinite(args.horizon_us) or args.horizon_us <= 0:
         parser.error("--horizon-us must be positive and finite")
     if args.refinement < 2:
@@ -223,7 +249,8 @@ def main():
                   platform=platform.platform(), python=platform.python_version(),
                   versions={name: version(name) for name in ("beamplasma", "hotjass", "numpy", "scipy")},
                   direct_gc_sha256=sha256(Path(track_drifts.__file__).read_bytes()).hexdigest(),
-                  providers={provider: _execute(provider, cases, horizon_s, refinement) for provider in providers})
+                  providers={provider: _execute(provider, cases, horizon_s, refinement, args.compare_lookup)
+                           for provider in providers})
     if args.output is not None:
         with atomic_output(args.output) as output:
             output.write((json.dumps(report, indent=2, allow_nan=False) + "\n").encode("utf-8"))
