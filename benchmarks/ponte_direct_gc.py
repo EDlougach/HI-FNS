@@ -137,7 +137,7 @@ def _model_and_background(provider):
                    op.Ti_profile_keV, op.n_fuel_profile_m3)
 
 
-def _execute(provider, cases, horizon_s, refinement, compare_lookup):
+def _execute(provider, cases, horizon_s, refinement, compare_lookup, compare_hybrid):
     start = perf_counter()
     model, background = _model_and_background(provider)
     model_s = perf_counter() - start
@@ -146,7 +146,8 @@ def _execute(provider, cases, horizon_s, refinement, compare_lookup):
         raise RuntimeError("The benchmark expects PONTE's full-energy 120 keV deuterium component.")
     fields, lookups, levels = {}, {}, {}
     runs = {case: {} for case in cases}
-    cached_runs = {case: {} for case in cases}
+    alternate_runs = {case: {} for case in cases}
+    compared_method = "hybrid" if compare_hybrid else "lookup"
     settings = [("nominal", 1, dict(rtol=2e-6, atol=1e-8, max_step_scale=1.))]
     if refinement > 1:
         tight = dict(rtol=2e-6 / refinement**2, atol=1e-8 / refinement**2)
@@ -160,7 +161,7 @@ def _execute(provider, cases, horizon_s, refinement, compare_lookup):
             fields[factor] = field
             grid = [len(field.r), len(field.z)]
             levels[level] = dict(field_preparation_s=perf_counter() - started, field_nodes_rz=grid)
-            if compare_lookup:
+            if compare_lookup or (compare_hybrid and provider == "miller"):
                 started = perf_counter()
                 lookups[factor] = track_drifts.VolumeRadiusLookup(field_grid, model, RADIAL_EDGES)
                 levels[level]["lookup_preparation_s"] = perf_counter() - started
@@ -173,20 +174,24 @@ def _execute(provider, cases, horizon_s, refinement, compare_lookup):
         if level == "nominal":
             launches = _launches(model, field, provider)
         for case in cases:
-            result = _run_marker(field, model, background, spec, launches[case], horizon_s, controls)
+            reference_controls = dict(controls, radial_lookup=lookups.get(factor)) if compare_hybrid else controls
+            result = _run_marker(field, model, background, spec, launches[case], horizon_s, reference_controls)
             runs[case][level] = result
             detail = result.get("error")
             if detail is None:
                 detail = f"{result['accepted_steps']:6d} steps  {result['outcome']}"
             print(f"{provider:6s}  {level:11s}  {case:16s}  {result['tracking_s']:8.3f} s  {detail}", flush=True)
-            if compare_lookup:
-                cached = _run_marker(field, model, background, spec, launches[case], horizon_s,
-                                     dict(controls, radial_lookup=lookups[factor]))
-                cached_runs[case][level] = cached
-                comparison = _compare(result, cached)
-                print(f"{provider:6s}  {level:11s}  {case:16s}  cached {cached['tracking_s']:8.3f} s  "
-                      f"{result['tracking_s'] / cached['tracking_s']:.2f}×  "
-                      f"{'stable' if comparison['stable'] else 'check'}", flush=True)
+            if compare_lookup or compare_hybrid:
+                alternate_controls = dict(controls, radial_lookup=lookups.get(factor))
+                if compare_hybrid:
+                    alternate_controls["hybrid"] = True
+                alternate = _run_marker(field, model, background, spec, launches[case], horizon_s, alternate_controls)
+                alternate_runs[case][level] = alternate
+                comparison = _compare(result, alternate)
+                reuse = f"  {alternate.get('averaged_cycles', 0)} reused cycles" if compare_hybrid else ""
+                print(f"{provider:6s}  {level:11s}  {case:16s}  {compared_method:6s} {alternate['tracking_s']:8.3f} s  "
+                      f"{result['tracking_s'] / alternate['tracking_s']:.2f}×  "
+                      f"{'stable' if comparison['stable'] else 'check'}{reuse}", flush=True)
 
     comparisons = {}
     if refinement > 1:
@@ -205,11 +210,11 @@ def _execute(provider, cases, horizon_s, refinement, compare_lookup):
                   shell_volume_m3=(model.plasma_volume() * np.diff(RADIAL_EDGES**2)).tolist(),
                   levels=levels, launches={case: launches[case] for case in cases}, runs=runs,
                   comparisons=comparisons)
-    if compare_lookup:
-        report["cached_runs"] = cached_runs
-        report["lookup_comparisons"] = {
-            case: {level: dict(_compare(exact, cached_runs[case][level]),
-                               speedup=exact["tracking_s"] / cached_runs[case][level]["tracking_s"])
+    if compare_lookup or compare_hybrid:
+        report["hybrid_runs" if compare_hybrid else "cached_runs"] = alternate_runs
+        report[f"{compared_method}_comparisons"] = {
+            case: {level: dict(_compare(exact, alternate_runs[case][level]),
+                               speedup=exact["tracking_s"] / alternate_runs[case][level]["tracking_s"])
                    for level, exact in runs[case].items()}
             for case in cases
         }
@@ -227,14 +232,19 @@ def main():
                         help="Repeat each marker with tighter solver settings, then with a finer field grid.")
     parser.add_argument("--refinement", type=int, default=2,
                         help="Step and field refinement factor for the study (default: 2).")
-    parser.add_argument("--compare-lookup", action="store_true",
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--compare-lookup", action="store_true",
                         help="Also run the Stage 2 cached radial lookup on each selected trajectory.")
+    comparison.add_argument("--compare-hybrid", action="store_true",
+                            help="Compare experimental cycle averaging with the Stage 2 direct solver.")
     parser.add_argument("--output", type=Path, help="Optional JSON report path.")
     args = parser.parse_args()
     if "diagnostics" not in signature(track_drifts.drift_track).parameters:
         parser.error("Use the matching local BeamPlasma checkout with direct-GC benchmark diagnostics.")
     if args.compare_lookup and not hasattr(track_drifts, "VolumeRadiusLookup"):
         parser.error("--compare-lookup requires the matching Stage 2 BeamPlasma checkout.")
+    if args.compare_hybrid and "hybrid" not in signature(track_drifts.drift_track).parameters:
+        parser.error("--compare-hybrid requires the local Stage 3 BeamPlasma checkout.")
     if not np.isfinite(args.horizon_us) or args.horizon_us <= 0:
         parser.error("--horizon-us must be positive and finite")
     if args.refinement < 2:
@@ -249,7 +259,7 @@ def main():
                   platform=platform.platform(), python=platform.python_version(),
                   versions={name: version(name) for name in ("beamplasma", "hotjass", "numpy", "scipy")},
                   direct_gc_sha256=sha256(Path(track_drifts.__file__).read_bytes()).hexdigest(),
-                  providers={provider: _execute(provider, cases, horizon_s, refinement, args.compare_lookup)
+                  providers={provider: _execute(provider, cases, horizon_s, refinement, args.compare_lookup, args.compare_hybrid)
                            for provider in providers})
     if args.output is not None:
         with atomic_output(args.output) as output:

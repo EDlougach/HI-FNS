@@ -187,6 +187,50 @@ preparation. The cache served 33.5% of radius lookups. Both runs completed
 6,449 steps with the same passing classification. The largest normalized
 shellwise L1 change was 0.00063%, and the end positions differed by 2.5 nm.
 
+## Stage 3 experimental hybrid GC
+
+The worker's optional `hybrid_gc=True` mode traces a complete poloidal
+transit or mirror bounce with the direct solver. It reuses the time spent
+in each sampled radial shell for a block of whole cycles. The block
+advances kinetic energy, magnetic moment and canonical toroidal momentum
+using orbit-integrated drag. The next direct integration starts on the
+same poloidal section with the updated invariants. Each block keeps a
+direct period in reserve for the final partial cycle.
+
+Orbit reuse requires a closed phase return and a clearly passing or deeply
+trapped pitch history. The sampled orbit must stay below volume radius
+0.90. A block can skip up to 32 cycles and is limited to 1.5% kinetic
+energy change. A direct trace checks the period and radial residence after
+each block. If it fails, the worker replays the block directly. The direct
+solver handles early losses,
+near-thermal motion, sensitive pitch histories and incomplete returns.
+
+Compare the two methods on the same equilibrium, launch and horizon with
+the local Stage 3 BeamPlasma checkout:
+
+```sh
+.venv/bin/python -E -s -m benchmarks.ponte_direct_gc --provider fitted --marker co-passing --horizon-us 16 --compare-hybrid --output ponte-hybrid.json
+```
+
+The report includes the number of skipped cycles and averaging blocks,
+the direct-integration reason, the energy ledger, and errors in the same
+radial tallies as the Stage 1 benchmark. Both methods use the Stage 2
+radial-lookup policy. All ten 0.10 μs PONTE comparisons agreed, including
+the Miller and fitted near-loss crossings at 53.61 ns and 9.59 ns. Those
+short runs used direct integration throughout.
+
+The fitted 16 μs co-passing comparison reused three transits. Tracking
+took 271.7 seconds direct and 88.5 seconds with cycle reuse (3.07× faster).
+The largest normalized shellwise L1 difference was 0.174%, the end
+positions differed by 0.11 mm, and both energy ledgers closed. This case
+passed the accuracy checks and fell short of the 10× PONTE speed target.
+
+A synthetic 128.3-transit test reused 123 cycles and cut the number of
+RHS evaluations from 19,550 to 877. The terminal points differed by
+0.58 mm, and both heat channels agreed within 0.001%. This isolates the
+benefit of cycle reuse on a regular orbit. The Track GUI still uses
+direct GC.
+
 ## Manual beam feedback
 
 Solve a feasible Miller or Calculated 2D operating point and open
