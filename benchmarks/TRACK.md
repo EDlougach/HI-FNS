@@ -90,3 +90,33 @@ when the marker finishes.
   Track estimates fast-ion toroidal charge flow and drag torque. The existing
   operating-point NBCD and rotation models supply the shielded current and
   momentum-transport closure.
+
+## Manual beam feedback
+
+Solve a feasible Miller or Calculated 2D operating point and open
+**Equilibrium → Beam feedback**. The source can be the operating point, a
+completed Track run, or a saved beam profile JSON file. Fixed-surface and
+guiding-centre runs retain distinct provenance. A guiding-centre run needs a
+nonzero horizon and tracked residence. Use **Track → Save tracked profiles…**
+to export the completed run directly. **Equilibrium → Save profiles…** exports
+the selected source and includes the prepared profiles and settings when a
+preview is available. **Load profiles…** restores the raw source and any saved
+preparation settings for a fresh preview.
+
+**Preview** remaps the beam terms onto the active normalized-flux shells and
+preserves the pressure and current integrals using their respective volume and
+poloidal-area weights. It smooths the selected source in normalized flux and
+relaxes the beam terms toward it from the active operating point. The current
+fit uses a uniform inductive remainder to meet the requested current on the
+target shell areas. The candidate reports its achieved current on its own
+grid. The preview shows the beam, bootstrap and inductive currents, and any
+target shells carrying current opposite to the requested plasma current.
+Source and target must share the directions of plasma current and toroidal
+field.
+
+**Solve once** creates a fixed-boundary candidate using the scalar fast-ion
+pressure and the signed toroidal current target. The operating point is
+recomputed on that field. **Accept** installs the candidate for the current
+session. A normal **Run** uses the equilibrium selected in the input rail.
+Tracking a fitted equilibrium requires a BeamPlasma worker that accepts
+resolved equilibria.

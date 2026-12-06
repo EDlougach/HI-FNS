@@ -2,6 +2,8 @@
 
 Physics library hotjass v0.9.0 · Machine configuration schema 1
 
+[User guide on NBI coupling](HI-FNS_NBI_Coupling_User_Guide.pdf) covers manual equilibrium feedback, profile reuse, and a reproducible 10 MW PONTE example.
+
 ## Start a calculation
 
 The left input rail scrolls independently and its sections collapse. The right side displays results. **Aa** adjusts the interface scale. **Operating point** and **Scan** select the result view. Both use the same input validation and calculate the central point and density scan when you press **Run**.

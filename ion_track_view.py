@@ -4,7 +4,11 @@ from copy import deepcopy
 from importlib.util import find_spec
 from inspect import signature
 import multiprocessing as mp
+from pathlib import Path
 from time import monotonic
+from tkinter import filedialog
+
+from beam_feedback import save_profiles, tracked_profiles
 
 import customtkinter as ctk
 import numpy as np
@@ -64,15 +68,19 @@ class IonTrackView(ctk.CTkFrame):
         self.data = [{}, {}]
         self.errors = {}
         self.final_lines = set()
+        self.run_generation = 0
         self.snapshot = None
         self.reference_moments = None
         self.running = self.stopped = None
         self.state = "idle"
         self.tracker_available = False
+        self.fitted_tracker_available = False
         if find_spec("beamplasma.track_drifts") is not None:
             from beamplasma.tracking import track_beam
 
-            self.tracker_available = "drift_horizon_fraction" in signature(track_beam).parameters
+            parameters = signature(track_beam).parameters
+            self.tracker_available = "drift_horizon_fraction" in parameters
+            self.fitted_tracker_available = "equilibrium" in parameters
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", pady=4)
         self.start_button, self.pause_button, self.stop_button = (
@@ -98,9 +106,14 @@ class IonTrackView(ctk.CTkFrame):
             anchor="w", justify="left", wraplength=680)
         self._update_sampling_controls()
         self.view = ctk.StringVar(value="Progress")
-        ctk.CTkSegmentedButton(self, variable=self.view,
+        results_bar = ctk.CTkFrame(self, fg_color="transparent")
+        results_bar.pack(pady=5)
+        ctk.CTkSegmentedButton(results_bar, variable=self.view,
                                values=["Progress", "Births", "Orbits", "Pressure", "Residence", "Energy–pitch", "Comparison"],
-                               command=lambda _: self.draw()).pack(pady=5)
+                               command=lambda _: self.draw()).pack(side="left")
+        self.save_profiles_button = ctk.CTkButton(results_bar, text="Save tracked profiles…", width=140,
+                                                  command=self.save_beam_profiles, state="disabled")
+        self.save_profiles_button.pack(side="left", padx=(6, 0))
         self.comparison_view = ctk.StringVar(value="Heating")
         self.comparison_selector = ctk.CTkSegmentedButton(
             self, variable=self.comparison_view, values=["Heating", "Density and pressure", "Energy and velocity", "Current and NBCD"],
@@ -112,10 +125,39 @@ class IonTrackView(ctk.CTkFrame):
         holder.pack(fill="both", expand=True)
         self.update_snapshot()
 
+    def has_completed_profiles(self):
+        return self.state == "complete" and self.snapshot is not None and bool(self.final_lines)
+
+    def beam_profiles(self):
+        if not self.has_completed_profiles():
+            raise ValueError("Complete a Track run before saving tracked profiles.")
+        data = [self.data[index] for index in sorted(self.final_lines)]
+        return tracked_profiles(self.snapshot, data, self.app._current_drive(self.snapshot))
+
+    def save_beam_profiles(self):
+        try:
+            raw = self.beam_profiles()
+            path = filedialog.asksaveasfilename(parent=self, title="Save tracked beam profiles",
+                                                initialfile="tracked-beam-profiles.json",
+                                                defaultextension=".json",
+                                                filetypes=[("HI-FNS beam profiles", "*.json")])
+            if not path:
+                return
+            save_profiles(path, raw)
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            self.status.configure(text=f"Could not save Track profiles: {error}")
+            return
+        mode = "GC" if raw["source"]["kind"] == "gc" else "fixed-surface"
+        self.status.configure(text=f"Saved {mode} Track profiles to {Path(path).name}")
+
+    def _can_track(self, result):
+        return (result is not None and result.ok and result.op.feasible
+                and result.equilibrium in ("Analytical Miller", "Calculated 2D")
+                and (result.beam_feedback_fit is None or self.fitted_tracker_available))
+
     def update_snapshot(self):
         result = self.app.last_result
-        ready = (result is not None and result.ok and result.op.feasible
-                 and result.equilibrium in ("Analytical Miller", "Calculated 2D"))
+        ready = self._can_track(result)
         self.start_button.configure(state="normal" if self.tracker_available and
                                     (self.state == "paused" or (ready and not self.workers)) else "disabled")
         self.pause_button.configure(state="normal" if self.state == "running" else "disabled")
@@ -125,7 +167,9 @@ class IonTrackView(ctk.CTkFrame):
                 self.status.configure(text="Track needs the pinned BeamPlasma version. "
                                       "Launch with ./run_hi_fns.sh to install it.")
             elif ready:
-                self.status.configure(text=f"{result.device} · {result.equilibrium} · Ready")
+                self.status.configure(text=f"{result.device} · {result.equilibrium_name} · Ready")
+            elif result is not None and result.beam_feedback_fit is not None:
+                self.status.configure(text="Tracking a fitted equilibrium requires the updated BeamPlasma worker.")
             else:
                 self.status.configure(text="Select Analytical Miller or Calculated 2D and press RUN before starting Track.")
         elif result is not self.snapshot and not self.workers:
@@ -174,8 +218,8 @@ class IonTrackView(ctk.CTkFrame):
             self.status.configure(text="Install BeamPlasma with deterministic tracking enabled.")
             return
         result = self.app.last_result
-        if result is None or not result.op.feasible or result.equilibrium not in ("Analytical Miller", "Calculated 2D"):
-            self.status.configure(text="Run a Miller or Calculated 2D operating point first.")
+        if not self._can_track(result):
+            self.update_snapshot()
             return
         if self.app._refresh_result_input_notice():
             self.status.configure(text="Inputs changed. Press RUN before starting a new track.")
@@ -189,11 +233,14 @@ class IonTrackView(ctk.CTkFrame):
         except ValueError as error:
             self.status.configure(text=f"Invalid Track settings · {error}")
             return
+        if result.beam_feedback_fit is not None:
+            settings["equilibrium"] = result.model.equilibrium
         self.snapshot = result
         self.reference_moments = None
         self.data = [{}, {}]
         self.errors = {}
         self.final_lines.clear()
+        self.run_generation += 1
         self.running, self.stopped = self.context.Event(), self.context.Event()
         self.running.set()
         self.state = "running"
@@ -289,9 +336,10 @@ class IonTrackView(ctk.CTkFrame):
             self.after(160, self.poll)
 
     def _show_status(self):
+        self.save_profiles_button.configure(state="normal" if self.has_completed_profiles() else "disabled")
         parts = [self.state.capitalize()]
         if self.snapshot is not None:
-            parts.append(f"{self.snapshot.device} · {self.snapshot.equilibrium}")
+            parts.append(f"{self.snapshot.device} · {self.snapshot.equilibrium_name}")
         horizon = next((data.get("drift_horizon_fraction") for data in self.data if data), None)
         if horizon is not None:
             parts.append(f"GC drifts · {horizon * 100:g}% of estimated slowing-down time")
@@ -323,7 +371,12 @@ class IonTrackView(ctk.CTkFrame):
             parts.append("Earlier operating point")
         parts.extend(f"NBI {i + 1} {error}" for i, error in self.errors.items())
         self.status.configure(text=" | ".join(parts))
-        self.start_button.configure(state="normal" if self.state == "paused" or not self.workers else "disabled")
+        if self.app.last_result is not None and self.app.last_result.beam_feedback_fit is not None \
+                and not self.fitted_tracker_available:
+            parts.append("Tracking the active fitted equilibrium requires the updated BeamPlasma worker")
+            self.status.configure(text=" | ".join(parts))
+        self.start_button.configure(state="normal" if self.state == "paused" or
+                                    (not self.workers and self._can_track(self.app.last_result)) else "disabled")
         self.pause_button.configure(state="normal" if self.state == "running" else "disabled")
         self.stop_button.configure(state="normal" if self.state in ("running", "paused") else "disabled")
 

@@ -38,6 +38,8 @@ from PIL import Image
 from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
 from ion_track_view import IonTrackView
+from beam_feedback import fit_request, solve_feedback_model
+from beam_feedback_view import BeamFeedbackView
 from hotjass import physics
 from hotjass_core import HotJassModel
 from hotjass_results import from_hotjass, thermal_fit_applicability
@@ -235,6 +237,12 @@ class Result:
     particle_settings: ParticleBalanceSettings = PARTICLE_DEFAULTS
     fast_ion_settings: FastIonMomentSettings = FAST_ION_DEFAULTS
     equilibrium: str = DEFAULT_EQUILIBRIUM
+    beam_feedback_fit: dict | None = None
+    input_plasma: object = None
+
+    @property
+    def equilibrium_name(self):
+        return "Beam feedback fit" if self.beam_feedback_fit is not None else self.equilibrium
 
     @cached_property
     def first_wall_profile(self):
@@ -1006,7 +1014,7 @@ class HIJassApp(ctk.CTk):
         for tv in (self.tv_op, self.tv_scan):
             tv.grid(row=1, column=0, sticky="nsew")
 
-        for name in ("Dashboard", "Beam", "Track", "Profiles", "Current",
+        for name in ("Dashboard", "Beam", "Track", "Equilibrium", "Profiles", "Current",
                      "Fusion", "Power", "Results", "Assumptions", "References"):
             self.tv_op.add(name)
         for name in ("Scan", "Summary"):
@@ -1022,6 +1030,7 @@ class HIJassApp(ctk.CTk):
         self._tab_builders = {
             "Beam": self._build_deposition_tab,
             "Track": self._build_track_tab,
+            "Equilibrium": self._build_equilibrium_tab,
             "Power": self._build_powerflow_tab,
             "Profiles": self._build_profiles_tab,
             "Current": self._build_current_tab,
@@ -1033,6 +1042,7 @@ class HIJassApp(ctk.CTk):
         self._tab_renderers = {
             "Beam": lambda r: self._render_deposition(r),
             "Track": lambda _: self._show_track(),
+            "Equilibrium": lambda _: self.beam_feedback_view.invalidate(),
             "Power": lambda r: self._render_powerflow(r),
             "Profiles": lambda r: self._render_profiles(r),
             "Current": self._render_current,
@@ -1120,6 +1130,10 @@ class HIJassApp(ctk.CTk):
     def _show_track(self):
         self.ion_track_view.update_snapshot()
         self.ion_track_view.draw()
+
+    def _build_equilibrium_tab(self):
+        self.beam_feedback_view = BeamFeedbackView(self.tv_op.tab("Equilibrium"), self)
+        self.beam_feedback_view.pack(fill="both", expand=True)
 
     def _build_scientific_tab(self):
         self.scientific_view = ScientificResultsView(
@@ -1611,7 +1625,7 @@ class HIJassApp(ctk.CTk):
             btn.configure(fg_color="#2f7d32" if active else self._preset_fg_default,
                           hover_color="#276b2a" if active else self._preset_hover_default)
 
-    def _run(self):
+    def _run(self, *, feedback_fit=None):
         if self._running:
             return
         # Build the next solve from the rail and preset defaults. The last
@@ -1635,15 +1649,16 @@ class HIJassApp(ctk.CTk):
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker,
                          args=(model, self.active_device, self.mode, self._original_preset, particle_settings,
-                               self._fast_ion_settings(), self.equilibrium_var.get()),
+                               self._fast_ion_settings(), self.equilibrium_var.get(), feedback_fit),
                          daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
     def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings,
-                equilibrium=DEFAULT_EQUILIBRIUM):
+                equilibrium=DEFAULT_EQUILIBRIUM, feedback_fit=None):
         try:
-            point_model = operating_point_model(model, EQUILIBRIUM_MODELS[equilibrium])
+            point_model = (solve_feedback_model(model, feedback_fit) if feedback_fit is not None
+                           else operating_point_model(model, EQUILIBRIUM_MODELS[equilibrium]))
             # Extreme temperatures can take the shared Bosch–Hale fit outside
             # its real-valued domain. Keep its NaNs for the applicability
             # diagnostics, without emitting a NumPy warning on every scan point.
@@ -1660,7 +1675,7 @@ class HIJassApp(ctk.CTk):
                 ok=True, op=op, scan=scan, summary=summary,
                 volume_m3=point_model.plasma_volume(), model=point_model, device=device, mode=mode,
                 original_preset=original_preset, particle_settings=particle_settings, fast_ion_settings=fast_ion_settings,
-                equilibrium=equilibrium,
+                equilibrium=equilibrium, beam_feedback_fit=feedback_fit, input_plasma=model.plasma,
             )
         except Exception as exc:  # surface, don't crash the UI thread
             result = Result(ok=False, error=f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()}")
@@ -1700,6 +1715,8 @@ class HIJassApp(ctk.CTk):
         self.last_result = result
         if "Track" in self._built_tabs:
             self.ion_track_view.update_snapshot()
+        if "Equilibrium" in self._built_tabs:
+            self.beam_feedback_view.invalidate()
         for button in self.result_export_buttons:
             button.configure(state="normal")
         if self._running_input_state is not None:
@@ -1822,7 +1839,7 @@ class HIJassApp(ctk.CTk):
         ]
 
     def _render_dashboard(self, result: Result):
-        self.dash_values["equilibrium"].configure(text=result.equilibrium)
+        self.dash_values["equilibrium"].configure(text=result.equilibrium_name)
         op = result.op
         mw = 1.0e-6
         total_injected = op.P_NB_total_w
@@ -2639,7 +2656,8 @@ class HIJassApp(ctk.CTk):
     def _draw_plasma_cross_section(ax, result):
         """Draw the poloidal geometry for the model that produced the plot."""
         model = result.model
-        selection = result.equilibrium
+        selection = result.equilibrium_name
+        numerical = selection != "Analytical Miller" and selection != DEFAULT_EQUILIBRIUM
         if selection == DEFAULT_EQUILIBRIUM:
             p = model.plasma
             theta = np.linspace(0, 2 * np.pi, 400)
@@ -2649,7 +2667,7 @@ class HIJassApp(ctk.CTk):
         else:
             equilibrium = model.equilibrium
             r, z = equilibrium.boundary.contour()
-            if selection == "Calculated 2D":
+            if numerical:
                 r_grid, z_grid, psi = result.poloidal_flux_grid
                 limits = sorted((equilibrium.psi_axis, equilibrium.psi_edge))
                 mesh = ax.pcolormesh(r_grid, z_grid, psi, shading="auto", cmap="viridis",
@@ -2659,7 +2677,7 @@ class HIJassApp(ctk.CTk):
                 colorbar.set_label(r"$\psi$ [Wb/rad]", fontsize=8)
                 colorbar.ax.tick_params(labelsize=7)
                 colorbar.ax.set_gid("plasma-flux-colorbar")
-            contour_color = "white" if selection == "Calculated 2D" else "#397d9c"
+            contour_color = "white" if numerical else "#397d9c"
             for level in (0.2, 0.4, 0.6, 0.8):
                 ax.plot(*equilibrium.surface(np.sqrt(level)), color=contour_color, lw=0.9,
                         alpha=0.85, gid="psi-contour")
@@ -3389,7 +3407,7 @@ class HIJassApp(ctk.CTk):
         plasma = model.plasma
         aspect = plasma.major_radius / max(plasma.minor_radius, 1e-6)
         lines = ["ASSUMPTIONS & VALIDITY", "=" * 40, ""]
-        lines.append(f"Operating-point equilibrium: {result.equilibrium}. Density scan: {DEFAULT_EQUILIBRIUM}.")
+        lines.append(f"Operating-point equilibrium: {result.equilibrium_name}. Density scan: {DEFAULT_EQUILIBRIUM}.")
         lines.append(f"First-wall flux uses an axisymmetric wall offset {FW_GAP_OVER_A:g}a from the plasma, "
                      "with centre-column and first-crossing shadowing. The diagnostic estimates "
                      "uncollided flux and excludes scattering and blanket transport. The beam–beam "
@@ -3710,7 +3728,7 @@ class HIJassApp(ctk.CTk):
             f"Delayed orbit {self._delayed_loss_label(p)}    "
             f"P_delayed={self._fmt(op.P_delayed_loss_w if op.feasible else None, scale=1e-6)} MW    "
             f"COM beam cross-sections={'ON' if p.cm_energy_correction else 'off'}\n"
-            f"Central point ({result.equilibrium})    NBI birth={self._fmt(op.P_useful_w, scale=1e-6)} MW    "
+            f"Central point ({result.equilibrium_name})    NBI birth={self._fmt(op.P_useful_w, scale=1e-6)} MW    "
             f"net e+i={self._fmt(op.P_e_w + op.P_i_w if op.feasible else None, scale=1e-6)} MW\n"
             f"profile-corrected 0-D={prof_state}\n"
             f"ECRH={p.p_ecrh_MW:.3g} MW (f_e={p.ecrh_f_e:.3g})    "
@@ -4232,7 +4250,7 @@ class HIJassApp(ctk.CTk):
             "original_preset": result.original_preset,
             "mode": result.mode,
             "equilibrium": EQUILIBRIUM_MODELS[result.equilibrium],
-            "plasma": dataclasses.asdict(model.plasma),
+            "plasma": dataclasses.asdict(result.input_plasma if result.beam_feedback_fit else model.plasma),
             "beams": [dataclasses.asdict(b) for b in model.beams],
             "beam_components": [
                 {"beamline": line + 1, "species": beam.species, "energy_keV": beam.beam_energy_keV,
@@ -4243,6 +4261,9 @@ class HIJassApp(ctk.CTk):
             "summary": result.summary,
             **self._diagnostic_config(result.particle_settings, result.fast_ion_settings),
         }
+        if result.beam_feedback_fit is not None:
+            record["beam_feedback_fit"] = result.beam_feedback_fit
+
         def json_values(value):
             if isinstance(value, dict):
                 return {key: json_values(item) for key, item in value.items()}
@@ -4307,6 +4328,16 @@ class HIJassApp(ctk.CTk):
         except (ValueError, OverflowError) as exc:
             self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
             return
+        feedback_fit = record.get("beam_feedback_fit")
+        if feedback_fit is not None:
+            try:
+                feedback_fit = fit_request(feedback_fit)
+                if record.get("equilibrium") not in ("analytical_miller", "calculated_2d"):
+                    raise ValueError("Beam feedback needs a Miller or Calculated 2D base equilibrium.")
+            except (ValueError, TypeError, OverflowError) as exc:
+                self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
+                return
+
         self.fast_ion_angle.set(self._fast_ion_label(fast_ion_settings.angular_model))
         for key, value in dataclasses.asdict(particle_settings).items():
             self._set_entry(f"diagnostics.{key}", value)
@@ -4384,7 +4415,8 @@ class HIJassApp(ctk.CTk):
         self.active_device, self._original_preset = self._restore_machine_identity(
             name, record.get("original_preset", name))
         self._highlight_active_preset()
-        if self._run():
+        run_options = {} if feedback_fit is None else {"feedback_fit": feedback_fit}
+        if self._run(**run_options):
             self.status.configure(text=f"Loaded {Path(path).name}", text_color="gray")
 
     @staticmethod
