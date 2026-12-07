@@ -15,7 +15,8 @@
       "properties": {
         "kind": {"enum": ["synthetic", "shot_replay", "design"]},
         "background_source": {"$ref": "#/$defs/text"},
-        "torque_source": {"$ref": "#/$defs/text"}
+        "torque_source": {"$ref": "#/$defs/text"},
+        "beam_configuration_id": {"$ref": "#/$defs/text"}
       }
     },
     "equilibrium": {
@@ -40,13 +41,17 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "beamline_id", "direction", "species", "energy_keV"],
+        "required": ["id", "beamline_id", "direction", "species"],
+        "if": {"required": ["source_scope"], "properties": {"source_scope": {"const": "beamline_total"}}},
+        "then": {"not": {"required": ["energy_keV"]}},
+        "else": {"required": ["energy_keV"]},
         "properties": {
           "id": {"$ref": "#/$defs/id"},
           "beamline_id": {"$ref": "#/$defs/id"},
           "direction": {"enum": ["co", "counter"]},
           "species": {"enum": ["H", "D", "T"]},
-          "energy_keV": {"type": "number", "exclusiveMinimum": 0}
+          "energy_keV": {"type": "number", "exclusiveMinimum": 0},
+          "source_scope": {"enum": ["energy_component", "beamline_total"]}
         }
       }
     },

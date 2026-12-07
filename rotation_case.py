@@ -91,13 +91,20 @@ def validate_case(case):
 
     component_ids = set()
     beamline_settings = {}
+    beamline_scopes = {}
     for component in case["beam_components"]:
         identifier = component["id"]
         if identifier in component_ids:
             raise ValueError(f"$.beam_components: duplicate component ID {identifier}")
         component_ids.add(identifier)
         settings = (component["direction"], component["species"])
-        if beamline_settings.setdefault(component["beamline_id"], settings) != settings:
+        beamline = component["beamline_id"]
+        scope = component.get("source_scope", "energy_component")
+        previous_scope = beamline_scopes.get(beamline)
+        if previous_scope is not None and "beamline_total" in (scope, previous_scope):
+            raise ValueError(f"{beamline}: a beamline total cannot be combined with other sources on that line")
+        beamline_scopes[beamline] = scope
+        if beamline_settings.setdefault(beamline, settings) != settings:
             raise ValueError("$.beam_components: direction and species must agree within each beamline")
 
     samples = case["samples"]
