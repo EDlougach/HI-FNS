@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HI-FNS rotation input case v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schema_version", "case_id", "provenance", "equilibrium", "beam_components", "transport", "initial_omega_rad_s", "torque_interpolation", "samples"],
+  "properties": {
+    "format": {"const": "hi-fns-rotation-case"},
+    "schema_version": {"const": 1},
+    "case_id": {"$ref": "#/$defs/id"},
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "background_source", "torque_source"],
+      "properties": {
+        "kind": {"enum": ["synthetic", "shot_replay", "design"]},
+        "background_source": {"$ref": "#/$defs/text"},
+        "torque_source": {"$ref": "#/$defs/text"}
+      }
+    },
+    "equilibrium": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "psi_n_edges", "shell_volume_m3", "shell_mean_R2_m2", "face_diffusion_geometry_m3", "face_advection_geometry_m4"],
+      "properties": {
+        "id": {"$ref": "#/$defs/text"},
+        "psi_n_edges": {
+          "type": "array", "minItems": 2,
+          "items": {"type": "number", "minimum": 0, "maximum": 1}
+        },
+        "shell_volume_m3": {"$ref": "#/$defs/positive_vector"},
+        "shell_mean_R2_m2": {"$ref": "#/$defs/positive_vector"},
+        "face_diffusion_geometry_m3": {"$ref": "#/$defs/nonnegative_vector"},
+        "face_advection_geometry_m4": {"$ref": "#/$defs/nonnegative_vector"}
+      }
+    },
+    "beam_components": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "beamline_id", "direction", "species", "energy_keV"],
+        "properties": {
+          "id": {"$ref": "#/$defs/id"},
+          "beamline_id": {"$ref": "#/$defs/id"},
+          "direction": {"enum": ["co", "counter"]},
+          "species": {"enum": ["H", "D", "T"]},
+          "energy_keV": {"type": "number", "exclusiveMinimum": 0}
+        }
+      }
+    },
+    "transport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["face_diffusivity_m2_s", "face_pinch_m_s"],
+      "properties": {
+        "face_diffusivity_m2_s": {"$ref": "#/$defs/nonnegative_vector"},
+        "face_pinch_m_s": {"$ref": "#/$defs/vector"}
+      }
+    },
+    "initial_omega_rad_s": {"$ref": "#/$defs/vector"},
+    "torque_interpolation": {"enum": ["previous", "linear"]},
+    "samples": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["time_s", "background", "beam_sources", "edge_omega_rad_s"],
+        "properties": {
+          "time_s": {"type": "number"},
+          "background": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["electron_density_m3", "electron_temperature_keV", "ion_temperature_keV", "thermal_ion_mass_density_kg_m3"],
+            "properties": {
+              "electron_density_m3": {"$ref": "#/$defs/positive_vector"},
+              "electron_temperature_keV": {"$ref": "#/$defs/positive_vector"},
+              "ion_temperature_keV": {"$ref": "#/$defs/positive_vector"},
+              "thermal_ion_mass_density_kg_m3": {"$ref": "#/$defs/positive_vector"}
+            }
+          },
+          "beam_sources": {
+            "type": "object",
+            "propertyNames": {"$ref": "#/$defs/id"},
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["injected_power_MW", "thermal_torque_Nm"],
+              "properties": {
+                "injected_power_MW": {"type": "number", "minimum": 0},
+                "thermal_torque_Nm": {"$ref": "#/$defs/vector"}
+              }
+            }
+          },
+          "edge_omega_rad_s": {"type": "number"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"},
+    "vector": {"type": "array", "minItems": 1, "items": {"type": "number"}},
+    "nonnegative_vector": {"type": "array", "minItems": 1, "items": {"type": "number", "minimum": 0}},
+    "positive_vector": {"type": "array", "minItems": 1, "items": {"type": "number", "exclusiveMinimum": 0}}
+  }
+}

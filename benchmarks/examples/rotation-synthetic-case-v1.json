@@ -1,0 +1,255 @@
+{
+  "format": "hi-fns-rotation-case",
+  "schema_version": 1,
+  "case_id": "synthetic-co-counter-switch",
+  "provenance": {
+    "kind": "synthetic",
+    "background_source": "Invented fixed flux-shell geometry and thermal background for exchange testing.",
+    "torque_source": "Invented beam torque profiles for sign and cancellation tests."
+  },
+  "equilibrium": {
+    "id": "synthetic-fixed-grid",
+    "psi_n_edges": [
+      0.0,
+      0.25,
+      0.64,
+      1.0
+    ],
+    "shell_volume_m3": [
+      1.0,
+      1.3,
+      1.5
+    ],
+    "shell_mean_R2_m2": [
+      0.55,
+      0.62,
+      0.7
+    ],
+    "face_diffusion_geometry_m3": [
+      0.0,
+      2.0,
+      3.0,
+      4.0
+    ],
+    "face_advection_geometry_m4": [
+      0.0,
+      1.1,
+      1.6,
+      2.2
+    ]
+  },
+  "beam_components": [
+    {
+      "id": "nbi1.full",
+      "beamline_id": "nbi1",
+      "direction": "co",
+      "species": "D",
+      "energy_keV": 68.0
+    },
+    {
+      "id": "nbi2.full",
+      "beamline_id": "nbi2",
+      "direction": "counter",
+      "species": "D",
+      "energy_keV": 60.0
+    }
+  ],
+  "transport": {
+    "face_diffusivity_m2_s": [
+      0.8,
+      0.8,
+      0.9,
+      1.0
+    ],
+    "face_pinch_m_s": [
+      0,
+      -0.5,
+      -0.7,
+      -1.0
+    ]
+  },
+  "initial_omega_rad_s": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "torque_interpolation": "previous",
+  "samples": [
+    {
+      "time_s": 0.0,
+      "background": {
+        "electron_density_m3": [
+          5e+19,
+          4e+19,
+          2e+19
+        ],
+        "electron_temperature_keV": [
+          1.4,
+          1.0,
+          0.4
+        ],
+        "ion_temperature_keV": [
+          1.3,
+          0.9,
+          0.3
+        ],
+        "thermal_ion_mass_density_kg_m3": [
+          1.65e-07,
+          1.32e-07,
+          6.6e-08
+        ]
+      },
+      "edge_omega_rad_s": 0.0,
+      "beam_sources": {
+        "nbi1.full": {
+          "injected_power_MW": 1.5,
+          "thermal_torque_Nm": [
+            0.6,
+            0.3,
+            0.1
+          ]
+        },
+        "nbi2.full": {
+          "injected_power_MW": 0.0,
+          "thermal_torque_Nm": [
+            -0.0,
+            -0.0,
+            -0.0
+          ]
+        }
+      }
+    },
+    {
+      "time_s": 0.02,
+      "background": {
+        "electron_density_m3": [
+          5e+19,
+          4e+19,
+          2e+19
+        ],
+        "electron_temperature_keV": [
+          1.4,
+          1.0,
+          0.4
+        ],
+        "ion_temperature_keV": [
+          1.3,
+          0.9,
+          0.3
+        ],
+        "thermal_ion_mass_density_kg_m3": [
+          1.65e-07,
+          1.32e-07,
+          6.6e-08
+        ]
+      },
+      "edge_omega_rad_s": 0.0,
+      "beam_sources": {
+        "nbi1.full": {
+          "injected_power_MW": 0.0,
+          "thermal_torque_Nm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "nbi2.full": {
+          "injected_power_MW": 1.5,
+          "thermal_torque_Nm": [
+            -0.1,
+            -0.3,
+            -0.6
+          ]
+        }
+      }
+    },
+    {
+      "time_s": 0.04,
+      "background": {
+        "electron_density_m3": [
+          5e+19,
+          4e+19,
+          2e+19
+        ],
+        "electron_temperature_keV": [
+          1.4,
+          1.0,
+          0.4
+        ],
+        "ion_temperature_keV": [
+          1.3,
+          0.9,
+          0.3
+        ],
+        "thermal_ion_mass_density_kg_m3": [
+          1.65e-07,
+          1.32e-07,
+          6.6e-08
+        ]
+      },
+      "edge_omega_rad_s": 0.0,
+      "beam_sources": {
+        "nbi1.full": {
+          "injected_power_MW": 1.5,
+          "thermal_torque_Nm": [
+            0.6,
+            0.3,
+            0.1
+          ]
+        },
+        "nbi2.full": {
+          "injected_power_MW": 1.5,
+          "thermal_torque_Nm": [
+            -0.1,
+            -0.3,
+            -0.6
+          ]
+        }
+      }
+    },
+    {
+      "time_s": 0.06,
+      "background": {
+        "electron_density_m3": [
+          5e+19,
+          4e+19,
+          2e+19
+        ],
+        "electron_temperature_keV": [
+          1.4,
+          1.0,
+          0.4
+        ],
+        "ion_temperature_keV": [
+          1.3,
+          0.9,
+          0.3
+        ],
+        "thermal_ion_mass_density_kg_m3": [
+          1.65e-07,
+          1.32e-07,
+          6.6e-08
+        ]
+      },
+      "edge_omega_rad_s": 0.0,
+      "beam_sources": {
+        "nbi1.full": {
+          "injected_power_MW": 0.0,
+          "thermal_torque_Nm": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "nbi2.full": {
+          "injected_power_MW": 0.0,
+          "thermal_torque_Nm": [
+            -0.0,
+            -0.0,
+            -0.0
+          ]
+        }
+      }
+    }
+  ]
+}

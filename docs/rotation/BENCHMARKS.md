@@ -1,0 +1,39 @@
+# Rotation benchmark inputs and access
+
+## Acquisition status
+
+| Item | Purpose | Status and next handoff |
+|---|---|---|
+| MAST #24600 co and #22543 counter | R4 rotation replay | Published CXRS profiles and shot-index entries identified. Raw time-aligned files and associated uncertainties still needed. [Field et al.](https://doi.org/10.1088/0029-5515/51/6/063006) · [#24600](https://opendata.ukaea.uk/mast-data/?ccfe-ta=1111&ccfe-tb=12033) · [#22543](https://opendata.ukaea.uk/mast-data/?ccfe-ta=838&ccfe-tb=325) |
+| MAST #8505 co and #8322 counter | R3 prompt-loss and return-current torque | Published comparison identified. Ask UKAEA whether the historical equilibrium, beam and calculation inputs can be released. [Helander et al.](https://doi.org/10.1063/1.2121287) · [Open paper](https://scientific-publications.ukaea.uk/wp-content/uploads/Published/POPVOL12p112503.pdf) |
+| TRANSP/NUBEAM with MMM | R2 torque and R4 independent rotation | No run access verified for this task. PPPL’s account request asks for a brief project description and a TRANSP mentor. A collaborator can also supply exported reference data. [PPPL access guide](https://transp.pppl.gov/cilogon.html) · [Output dictionary](https://transp.pppl.gov/nml/transp_output.html) |
+| LOCUST or BBNBI + ASCOT5 | R3 independent fast-ion torque | Request LOCUST access or a collaborator-run export. ASCOT5 source is public. Verify that the chosen workflow can provide a signed thermal torque ledger before making it the R3 reference. [LOCUST benchmark](https://scientific-publications.ukaea.uk/papers/verification-and-validation-of-the-high-performance-lorentz-orbit-code-for-use-in-stellarators-and-tokamaks-locust/) · [ASCOT5 source](https://github.com/ascot4fusion/ascot5) |
+
+Requests below are prepared text. Release and account submissions require the project contact and the service’s access process.
+
+## UKAEA request brief
+
+**Subject** · MAST co- and counter-current NBI data for rotation benchmarks
+
+We are preparing a HI-FNS comparison of toroidal rotation and fast-ion torque models for low-aspect-ratio plasmas. Could you advise on obtaining the time-aligned inputs and diagnostics for MAST shots #24600 (co-NBI) and #22543 (counter-NBI), and on the availability of the historical inputs for #8505 and #8322?
+
+For the rotation shots, we would like the windows around 0.20, 0.25 and 0.30 s, including the beam turn-on and the onset of MHD activity. The preferred data are:
+
+- EFIT equilibria or equivalent reconstructions, wall and limiter geometry, signed plasma current and toroidal field, with reconstruction version and timestamps.
+- Electron density and temperature, ion temperature, and the thermal composition or effective charge assumptions used in the published runs.
+- Beam geometry, species, component fractions, energy and injected power by beamline and time.
+- CXRS toroidal rotation, the measured species, radial coordinates, error bars and diagnostic timing. Include MHD timing and neutron or fast-ion diagnostics where available.
+
+For #8505 and #8322, the published reference equilibrium, source geometry, wall model, neutral background and available per-channel beam power or torque profiles would help reproduce the prompt-loss and return-current check. Please indicate any reuse restrictions and the preferred citation.
+
+## TRANSP request brief
+
+**Subject** · TRANSP/NUBEAM and MMM access for HI-FNS rotation benchmarks
+
+We plan to compare a native 1D momentum solver with TRANSP/MMM on MAST co- and counter-injection data. The first run set will prescribe measured thermal backgrounds and compare per-beam NUBEAM torque and predicted angular velocity. Please advise on account or collaborator-run access and how to identify a TRANSP mentor for the project.
+
+For replay, request the input deck and code version, flux-grid conventions, equilibrium ID, and the full time-resolved signed torque budget per beam. Include the thermal collisional, return-current and thermalization contributions, fast-ion momentum storage and losses, predicted rotation and its edge condition. Preserve native units, seeds and marker or convergence settings where available.
+
+## Replay priorities
+
+Begin with the published 0.20 s profiles. Use 0.25 and 0.30 s as follow-up windows for higher-power effects. Check the co-shot neutron discrepancy after the second beam enters and the counter-shot braking after approximately 0.26 s before interpreting residual rotation error as a transport error. Hold each shot’s measured background fixed during the first transport comparison. Reserve DIII-D simultaneous near-cancellation for the separate mixed-beam test. [Field et al., figures 1, 2 and 5](https://doi.org/10.1088/0029-5515/51/6/063006) · [DIII-D experiment](https://doi.org/10.1088/1741-4326/ac2872)
