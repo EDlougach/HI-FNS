@@ -62,5 +62,5 @@ The Results tab includes isotope particle balance, fast-ion energy and pressure 
 - [Stage 3 thermal backgrounds and feedback](benchmarks/STAGE3.md)
 - [Stage 4 kinetic handoff](benchmarks/STAGE4.md)
 - [Desktop deterministic beam-ion tracking](benchmarks/TRACK.md)
-- [Rotation case, 1D solver and NUBEAM/full-orbit torque tools](docs/rotation/README.md)
+- [Rotation solver, torque tools and validation replay](docs/rotation/README.md)
 - [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

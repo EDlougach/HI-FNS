@@ -6,6 +6,7 @@ import numpy as np
 
 from rotation_case import validate_case
 from rotation_radial import overlap_weights, psi_edges
+from rotation_transp_cdf import interpolate_time, read_time, read_variable, time_weights
 
 
 _CHANNELS = {
@@ -17,7 +18,6 @@ _CHANNELS = {
 _TORQUE_UNITS = {"ntm/cm3": 1e6, "nm/cm3": 1e6, "ntm/m3": 1.0, "nm/m3": 1.0}
 _VOLUME_UNITS = {"cm3": 1e-6, "m3": 1.0}
 _POWER_UNITS = {"w": 1e-6, "watts": 1e-6, "watt": 1e-6, "mw": 1.0}
-_TIME_UNITS = {"s": 1.0, "sec": 1.0, "second": 1.0, "seconds": 1.0}
 _FIELDS = {
     "format", "schema_version", "run_id", "equilibrium_id", "beam_configuration_id",
     "sign_to_co_current", "source_psi_n_edges", "beam_numbers",
@@ -51,71 +51,9 @@ def _mapping(case, mapping):
     return line_components
 
 
-def _read(dataset, name, accepted_units, dimensions=None):
-    if name not in dataset.variables:
-        raise ValueError(f"TRANSP CDF is missing {name}.")
-    var = dataset.variables[name]
-    unit = str(getattr(var, "units", "")).lower().translate(str.maketrans("", "", " -^*\t"))
-    if unit not in accepted_units:
-        raise ValueError(f"Unsupported units on {name}: {getattr(var, 'units', '')!r}.")
-    raw = var[:]
-    if np.ma.is_masked(raw) or np.asarray(raw).dtype.kind not in "iuf":
-        raise ValueError(f"{name} must contain finite unmasked numbers.")
-    data = np.asarray(raw, dtype=float) * accepted_units[unit]
-    if not np.all(np.isfinite(data)):
-        raise ValueError(f"{name} must contain finite unmasked numbers.")
-    actual = var.dimensions
-    if dimensions is not None:
-        if len(actual) != len(dimensions) or set(actual) != set(dimensions):
-            raise ValueError(f"{name} has dimensions {actual}. Expected {dimensions}.")
-        data = np.transpose(data, axes=[actual.index(dim) for dim in dimensions])
-    return data, actual
-
-
-def _time(dataset, name):
-    times, axes = _read(dataset, name, _TIME_UNITS)
-    if len(axes) != 1 or not len(times) or not np.all(np.diff(times) > 0):
-        raise ValueError(f"{name} must be a strictly increasing time vector.")
-    dtype = dataset.variables[name].dtype
-    precision = np.finfo(dtype).eps if np.issubdtype(dtype, np.floating) else np.finfo(float).eps
-    return times, axes[0], precision
-
-
-def _time_weights(times, targets, precision, interpolation):
-    # TRANSP may store single-precision times. Snap within their precision,
-    # with a local cap so two distinct samples can never be interchanged.
-    targets = targets.copy()
-    right = np.minimum(np.searchsorted(times, targets), len(times) - 1)
-    left = np.maximum(right - 1, 0)
-    nearest = np.where(abs(times[right] - targets) < abs(times[left] - targets), right, left)
-    tolerance = 2 * precision * np.maximum(1e-6, abs(times[nearest]))
-    if len(times) > 1:
-        gaps = np.diff(times)
-        local_gaps = np.minimum(np.r_[np.inf, gaps], np.r_[gaps, np.inf])
-        tolerance = np.minimum(tolerance, local_gaps[nearest] / 4)
-    snap = abs(times[nearest] - targets) <= tolerance
-    targets[snap] = times[nearest[snap]]
-    if np.any((targets < times[0]) | (targets > times[-1])):
-        raise ValueError("Rotation sample time is outside the TRANSP output window.")
-    left = np.searchsorted(times, targets, side="right") - 1
-    right = np.minimum(left + 1, len(times) - 1)
-    widths = times[right] - times[left]
-    alpha = np.zeros(len(targets))
-    if interpolation == "linear":
-        np.divide(targets - times[left], widths, where=widths > 0, out=alpha)
-    return left, right, alpha
-
-
-def _interpolate(data, weights):
-    left, right, alpha = weights
-    if data.ndim == 2:
-        alpha = alpha[:, None]
-    return (1.0 - alpha) * data[left] + alpha * data[right]
-
-
 def _thermal_torque(dataset, number, dimensions, volume_m3, sign):
     channels = {
-        label: sign * _read(dataset, f"{prefix}{number:02d}", _TORQUE_UNITS, dimensions)[0] * volume_m3
+        label: sign * read_variable(dataset, f"{prefix}{number:02d}", _TORQUE_UNITS, dimensions)[0] * volume_m3
         for label, prefix in _CHANNELS.items()
     }
     parts = [channels[key] for key in ("collisional", "return_current", "thermalization")]
@@ -150,30 +88,30 @@ def import_nubeam(case, cdf_path, mapping):
         "beams": {},
     }
     with Dataset(cdf_path, "r") as dataset, np.errstate(over="raise", invalid="raise"):
-        torque_times, profile_time, profile_precision = _time(dataset, "TIME3")
-        power_times, power_time, power_precision = _time(dataset, "TIME")
+        torque_times, profile_time, profile_precision = read_time(dataset, "TIME3")
+        power_times, power_time, power_precision = read_time(dataset, "TIME")
         if "DVOL" not in dataset.variables:
             raise ValueError("TRANSP CDF is missing DVOL.")
         radial = [dim for dim in dataset.variables["DVOL"].dimensions if dim != profile_time]
         if len(radial) != 1:
             raise ValueError("DVOL must have a TIME3 and a radial shell dimension.")
         dimensions = (profile_time, radial[0])
-        volume, _ = _read(dataset, "DVOL", _VOLUME_UNITS, dimensions)
+        volume, _ = read_variable(dataset, "DVOL", _VOLUME_UNITS, dimensions)
         if volume.shape[1] != len(source_edges) - 1 or np.any(volume <= 0):
             raise ValueError("DVOL must supply a positive volume for each mapped native shell.")
         mode = case["torque_interpolation"]
-        torque_weights = _time_weights(torque_times, sample_times, profile_precision, mode)
-        power_weights = _time_weights(power_times, sample_times, power_precision, mode)
-        report["source_total_volume_m3"] = _interpolate(volume, torque_weights).sum(axis=1).tolist()
+        torque_weights = time_weights(torque_times, sample_times, profile_precision, mode)
+        power_weights = time_weights(power_times, sample_times, power_precision, mode)
+        report["source_total_volume_m3"] = interpolate_time(volume, torque_weights).sum(axis=1).tolist()
         report["target_total_volume_m3"] = sum(case["equilibrium"]["shell_volume_m3"])
         for line, component in template_lines.items():
             number = mapping["beam_numbers"][line]
             channels, closure = _thermal_torque(dataset, number, dimensions, volume, mapping["sign_to_co_current"])
-            power, _ = _read(dataset, f"PINJ{number:02d}", _POWER_UNITS, (power_time,))
+            power, _ = read_variable(dataset, f"PINJ{number:02d}", _POWER_UNITS, (power_time,))
             if np.any(power < 0):
                 raise ValueError(f"PINJ{number:02d} contains negative injected power.")
-            power = _interpolate(power, power_weights)
-            native = {key: _interpolate(value, torque_weights) for key, value in channels.items()}
+            power = interpolate_time(power, power_weights)
+            native = {key: interpolate_time(value, torque_weights) for key, value in channels.items()}
             remapped = {key: values @ overlap for key, values in native.items()}
             source_id = f"{line}.total"
             result["beam_components"].append(dict(
