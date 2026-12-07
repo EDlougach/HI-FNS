@@ -104,6 +104,8 @@ class ScientificResultsView(ctk.CTkFrame):
         self.header = ctk.CTkLabel(header_row, text="Run a calculation to view scientific results.",
                                    anchor="w", wraplength=680, justify="left")
         self.header.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(header_row, text="Rotation scans…", width=122,
+                      command=self._open_rotation_scan).pack(side="right", padx=(4, 8))
         self.filters = ctk.CTkFrame(self, fg_color="transparent")
         self.filters.grid(row=2, column=0, sticky="ew", pady=4)
         self.primary = ttk.Combobox(self.filters, state="readonly", width=19)
@@ -134,6 +136,16 @@ class ScientificResultsView(ctk.CTkFrame):
         self.detail = ctk.CTkTextbox(self, height=96, wrap="word")
         self.detail.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         self._show_table()
+
+    def _open_rotation_scan(self):
+        from rotation_scan_view import RotationScanWindow
+
+        window = getattr(self, "_rotation_scan_window", None)
+        if window is None or not window.winfo_exists():
+            self._rotation_scan_window = RotationScanWindow(self.winfo_toplevel())
+        else:
+            window.deiconify()
+            window.lift()
 
     def ask_nbi_out_options(self, device):
         parent = self.winfo_toplevel()

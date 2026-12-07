@@ -13,7 +13,7 @@ python3 -m rotation_transport benchmarks/examples/rotation-synthetic-case-v1.jso
 python3 -m unittest benchmarks.rotation_r0_acceptance benchmarks.rotation_r1_acceptance
 ```
 
-[Case schema](rotation-case-v1.schema.json) · [Synthetic case](../../benchmarks/examples/rotation-synthetic-case-v1.json) · [Benchmark acquisition](BENCHMARKS.md) · [R2 NUBEAM import and power scans](NUBEAM.md) · [R3 full-orbit comparison](FULL_ORBIT.md) · [R4 validation and replay](REPLAY.md)
+[Case schema](rotation-case-v1.schema.json) · [Synthetic case](../../benchmarks/examples/rotation-synthetic-case-v1.json) · [Benchmark acquisition](BENCHMARKS.md) · [R2 NUBEAM import and power scans](NUBEAM.md) · [R3 full-orbit comparison](FULL_ORBIT.md) · [R4 validation and replay](REPLAY.md) · [R5 beam-split scan](SCAN.md)
 
 ## Exchange conventions
 
