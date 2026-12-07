@@ -35,6 +35,7 @@ docs/rotation/*
 !docs/rotation/README.md
 !docs/rotation/BENCHMARKS.md
 !docs/rotation/NUBEAM.md
+!docs/rotation/FULL_ORBIT.md
 !docs/rotation/rotation-case-v1.schema.json
 
 # LaTeX build artifacts

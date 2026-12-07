@@ -36,4 +36,6 @@ For replay, request the input deck and code version, flux-grid conventions, equi
 
 ## Replay priorities
 
+Use the [R3 full-orbit replay procedure](FULL_ORBIT.md) for the historical torque benchmark pair.
+
 Begin with the published 0.20 s profiles. Use 0.25 and 0.30 s as follow-up windows for higher-power effects. Check the co-shot neutron discrepancy after the second beam enters and the counter-shot braking after approximately 0.26 s before interpreting residual rotation error as a transport error. Hold each shot’s measured background fixed during the first transport comparison. Reserve DIII-D simultaneous near-cancellation for the separate mixed-beam test. [Field et al., figures 1, 2 and 5](https://doi.org/10.1088/0029-5515/51/6/063006) · [DIII-D experiment](https://doi.org/10.1088/1741-4326/ac2872)

@@ -1,4 +1,4 @@
-# Rotation case, solver and NUBEAM import
+# Rotation case, solver and torque comparison
 
 Rotation R1 solves steady and transient 1D toroidal angular momentum from an R0 case with prescribed equilibrium metrics, thermal profiles and signed beam torque. The existing profile-case, operating-point and desktop workflows continue to use their current rotation settings.
 
@@ -13,7 +13,7 @@ python3 -m rotation_transport benchmarks/examples/rotation-synthetic-case-v1.jso
 python3 -m unittest benchmarks.rotation_r0_acceptance benchmarks.rotation_r1_acceptance
 ```
 
-[Case schema](rotation-case-v1.schema.json) · [Synthetic case](../../benchmarks/examples/rotation-synthetic-case-v1.json) · [Benchmark acquisition](BENCHMARKS.md) · [R2 NUBEAM import and power scans](NUBEAM.md)
+[Case schema](rotation-case-v1.schema.json) · [Synthetic case](../../benchmarks/examples/rotation-synthetic-case-v1.json) · [Benchmark acquisition](BENCHMARKS.md) · [R2 NUBEAM import and power scans](NUBEAM.md) · [R3 full-orbit comparison](FULL_ORBIT.md)
 
 ## Exchange conventions
 

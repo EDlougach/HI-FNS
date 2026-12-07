@@ -5,6 +5,7 @@ import copy
 import numpy as np
 
 from rotation_case import validate_case
+from rotation_radial import overlap_weights, psi_edges
 
 
 _CHANNELS = {
@@ -48,21 +49,6 @@ def _mapping(case, mapping):
     if len(set(beams.values())) != len(beams):
         raise ValueError("Duplicate TRANSP beam number.")
     return line_components
-
-
-def _edges(values, name):
-    if not isinstance(values, list) or not all(type(value) in (int, float) for value in values):
-        raise ValueError(f"{name} must be an array of numbers.")
-    array = np.asarray(values, dtype=float)
-    if len(array) < 2 or array[0] != 0 or array[-1] != 1 or not np.all(np.diff(array) > 0):
-        raise ValueError(f"{name} must strictly increase from 0 to 1.")
-    return array
-
-
-def _overlap_weights(source, target):
-    lower = np.maximum(source[:-1, None], target[:-1])
-    upper = np.minimum(source[1:, None], target[1:])
-    return np.maximum(upper - lower, 0.0) / np.diff(source)[:, None]
 
 
 def _read(dataset, name, accepted_units, dimensions=None):
@@ -143,9 +129,9 @@ def import_nubeam(case, cdf_path, mapping):
 
     validate_case(case)
     template_lines = _mapping(case, mapping)
-    source_edges = _edges(mapping["source_psi_n_edges"], "source_psi_n_edges")
+    source_edges = psi_edges(mapping["source_psi_n_edges"], "source_psi_n_edges")
     target_edges = np.asarray(case["equilibrium"]["psi_n_edges"])
-    overlap = _overlap_weights(source_edges, target_edges)
+    overlap = overlap_weights(source_edges, target_edges)
     sample_times = np.asarray([sample["time_s"] for sample in case["samples"]], dtype=float)
     result = copy.deepcopy(case)
     result["beam_components"] = []
