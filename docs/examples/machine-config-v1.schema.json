@@ -82,6 +82,16 @@
     "inputs": {
       "type": "object",
       "properties": {
+        "rotation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["diffusivity_m2_s", "pinch_m_s", "edge_omega_rad_s"],
+          "properties": {
+            "diffusivity_m2_s": {"type": ["number", "null"]},
+            "pinch_m_s": {"type": ["number", "null"]},
+            "edge_omega_rad_s": {"type": ["number", "null"]}
+          }
+        },
         "plasma": {
           "type": "object",
           "properties": {
@@ -538,6 +548,7 @@
     "controls": {
       "type": "object",
       "properties": {
+        "equilibrium": {"enum": ["reduced_0.5D", "analytical_miller", "calculated_2d"]},
         "confinement": {
           "enum": [
             [
@@ -577,7 +588,8 @@
           "enum": [
             "off",
             "manual",
-            "momentum_balance"
+            "momentum_balance",
+            "native_1d"
           ]
         },
         "profile_averaging": {

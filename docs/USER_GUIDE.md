@@ -26,7 +26,8 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
 | **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
-| **Rotation and fusion** | **Rotation model** offers **Off**, **Manual v_phi** (m/s, positive co-current), and **Momentum balance** using a positive momentum confinement ratio. **Centre-of-mass beam cross-sections** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
+| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi** (m/s, positive co-current), **Momentum balance** (0D with a positive momentum confinement ratio), or **Native 1D**. Set positive momentum diffusivity, signed momentum pinch (negative is inward), and edge angular rotation for Native 1D. |
+| **Fusion** | **Centre-of-mass beam cross-sections** in **Models** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
 | **Aux heating (ECRH / ICRH)** | Powers are in MW. ECRH assigns the remainder of its electron fraction to ions. For active ICRH, the two fractions must sum to one within 0.0001. **e-i equipartition** and **alpha self-heating** are in **Models**. |
 
 Dimmed entries retain their values when a selected model or zero source power makes them inactive. A blank source power means off. Legacy files with distinct stopping models show **Mixed (legacy)** and retain both choices even while one beam is off. Choosing a common model for a mixed pair requires confirmation. Validation rejects malformed, non-finite, and out-of-range active inputs with specific messages beside **Run**. Fix those entries and rerun. Infeasibility is a solver outcome reported in **Dashboard** and **Assumptions**. Missing quantities appear as **N/A** or gaps in scan plots. [Model applicability](MODEL_LIMITATIONS.md)
@@ -43,6 +44,7 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 | Operating point | **Beam** | **Geometry** shows the tokamak top view and plasma cross-section. **Deposition and spectra** shows beam-axis attenuation, radial confined birth, electron and ion heating, and the residence spectrum. |
 | Operating point | **Profiles** | Radial electron, fast-ion, and thermal-ion densities, temperatures, and thermalization. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
+| Operating point | **Rotation** | Native 1D shows radial angular rotation, its flux derivative, cumulative signed co-, counter- and net torque, or an R–Z projection of toroidal velocity. Manual and 0D modes report one bulk velocity. |
 | Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions, plus radial thermal and beam-target fusion power density. **Neutron source and first wall** shows the neutron source density map, wall loading, and poloidal profiles of normal current and scalar flux. |
 | Operating point | **Power** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
@@ -54,6 +56,10 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 **Beam → Geometry** shows the poloidal cross-section with a magnetic-axis marker. **Reduced 0.5D** shows the D-shaped boundary. **Analytical Miller** adds normalized poloidal-flux contours. **Calculated 2D** shows signed poloidal flux in Wb/rad with a color scale and flux contours.
 
 **Current** evaluates on first view of a solved result and reuses its cache until a new result is available. The inductive remainder can be negative, and the decomposition uses the prescribed total current.
+
+For **Native 1D**, click **Run**. If **Models** is set to **Reduced 0.5D**, Run switches the operating point to **Analytical Miller**. You can also select **Calculated 2D**. HI-FNS builds the steady rotation solution from its equilibrium, thermal profiles and signed beam deposition. The radial axis uses normalized poloidal flux. The R–Z view uses the same solution to evaluate vφ = RΩφ. Positive values are co-current.
+
+The native calculation assigns the angular momentum of confined beam births locally. It omits return-current torque, delayed losses and post-birth orbit redistribution. Native 1D runs after the operating-point solve with stationary-target reactivity.
 
 ## Save inputs and results
 

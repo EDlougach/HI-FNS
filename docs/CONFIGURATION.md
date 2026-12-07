@@ -10,11 +10,11 @@ Use **Save input config** and **Load input config** in **Presets**. Version 1 st
 
 ## Structure and units
 
-The root requires `type` equal to `"HI-FNS machine configuration"`, integer `schema_version` equal to `1`, a non-empty single-line `machine_name`, and the `units`, `inputs`, and `controls` objects. Optional `original_preset` identifies the source preset and can be null. The inputs have five groups: `plasma`, `models`, `beam0` (NBI-1), `beam1` (NBI-2), and `aux`.
+The root requires `type` equal to `"HI-FNS machine configuration"`, integer `schema_version` equal to `1`, a non-empty single-line `machine_name`, and the `units`, `inputs`, and `controls` objects. Optional `original_preset` identifies the source preset and can be null. The required input groups are `plasma`, `models`, `beam0` (NBI-1), `beam1` (NBI-2), and `aux`. The optional `rotation` group stores `diffusivity_m2_s`, `pinch_m_s`, and `edge_omega_rad_s`. An omitted group uses 1 m²/s diffusivity, zero pinch, and zero edge angular rotation.
 
 Keep the `units` object exactly as exported. Use m for geometry and beam dimensions, m⁻³ for densities, signed T and MA for field and current, MW for power, keV for beam energy, percentages for beam energy shares, degrees for tilt, s for confinement times, and m/s for rotation velocity. Fuel and heating fractions are dimensionless on a 0–1 scale.
 
-Every input key is present. Use JSON `null` for explicitly blank entries. The draft demonstrates this for required geometry, density, and confinement inputs. Inactive model parameters persist, including blanks. The schema describes structural validity. HI-FNS also checks supplied active values and relationships such as radius ordering and power partition. A structurally valid draft can still require inputs before it can solve.
+Every input key within a supplied group is present. Use JSON `null` for explicitly blank entries. The draft demonstrates this for required geometry, density, and confinement inputs. Inactive model parameters persist, including blanks. The schema describes structural validity. HI-FNS also checks supplied active values and relationships such as radius ordering and power partition. A structurally valid draft can still require inputs before it can solve.
 
 ## Model identifiers
 
@@ -23,7 +23,7 @@ Every input key is present. Use JSON `null` for explicitly blank entries. The dr
 | `confinement` | Matched electron/ion pair drawn from `fixed`, `kaye_nstx_lmode`, `kaye_nstx_hmode`, or `iter98y2` |
 | `orbit_model` | `large_aspect`, `st_meanshift`, `st_pitch`, `st_pphi` |
 | `cx_model` | `manual_fraction`, `manual_n0`, `penetration` |
-| `rotation_model` | `off`, `manual`, `momentum_balance` |
+| `rotation_model` | `off`, `manual`, `momentum_balance`, `native_1d` |
 | `beam0_shine_through`, `beam1_shine_through` | `riviere`, `janev_suzuki`, `suzuki`, `manual` |
 | Beam direction and switches | `beam0_co_current`, `beam1_co_current`, and the model toggles are JSON booleans. True direction means co-current relative to Iₚ. |
 

@@ -68,6 +68,10 @@ def desktop_model(path, name):
     for key in ("DEFAULT_EQUILIBRIUM", "CONFINEMENT_MODES", "ORBIT_MODELS", "CX_MODELS", "ROTATION_MODELS",
                 "SHINE_LABEL_TO_MODEL", "BEAM_SHARE_FIELDS", "DEFAULT_BEAM_ENERGY_FRACTIONS"):
         scope[key] = ast.literal_eval(globals_[key])
+    from operating_point_rotation import NativeRotationSettings
+
+    scope["ROTATION_DEFAULTS"] = NativeRotationSettings()
+    scope["ROTATION_FIELDS"] = eval(compile(ast.Expression(globals_["ROTATION_FIELDS"]), str(path), "eval"), scope)
     load_functions(app_class.body, ("_set_entry", "_apply_preset", "_apply_inputs"), scope, path)
     config = assignments(app_class.body)
     app = DesktopControls(entries={}, _run=lambda: None,
@@ -102,6 +106,7 @@ def desktop_model(path, name):
             if rail_prefix.startswith("beam"):
                 keys.extend(key for _, key in scope["BEAM_SHARE_FIELDS"])
             app.entries.update({f"{rail_prefix}.{key}": Entry() for key in keys})
+    app.entries.update({f"rotation.{key}": Entry() for _, key, _ in scope["ROTATION_FIELDS"]})
     app._set_entry = lambda key, value: scope["_set_entry"](app, key, value)
     scope["_apply_preset"](app, name)
     errors = scope["_apply_inputs"](app, app.model)

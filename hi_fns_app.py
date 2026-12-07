@@ -37,6 +37,8 @@ from PIL import Image
 
 from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
+from operating_point_rotation import (NativeRotationSettings, project_velocity,
+                                       solve_operating_point_rotation)
 from ion_track_view import IonTrackView
 from beam_feedback import fit_request, solve_feedback_model
 from beam_feedback_view import BeamFeedbackView
@@ -105,7 +107,14 @@ ROTATION_MODELS = {
     "Off": "off",
     "Manual v_phi": "manual",
     "Momentum balance": "momentum_balance",
+    "Native 1D": "native_1d",
 }
+ROTATION_DEFAULTS = NativeRotationSettings()
+ROTATION_FIELDS = (
+    ("Momentum diffusivity [m²/s]", "diffusivity_m2_s", ROTATION_DEFAULTS.diffusivity_m2_s),
+    ("Momentum pinch [m/s]", "pinch_m_s", ROTATION_DEFAULTS.pinch_m_s),
+    ("Edge rotation [rad/s]", "edge_omega_rad_s", ROTATION_DEFAULTS.edge_omega_rad_s),
+)
 SHINE_LABEL_TO_MODEL = {
     "Riviere": "riviere", "Janev": "janev_suzuki", "Suzuki": "suzuki", "Manual": "manual",
 }
@@ -239,6 +248,9 @@ class Result:
     equilibrium: str = DEFAULT_EQUILIBRIUM
     beam_feedback_fit: dict | None = None
     input_plasma: object = None
+    rotation_settings: NativeRotationSettings | None = None
+    rotation_profile: dict | None = None
+    rotation_error: str = ""
 
     @property
     def equilibrium_name(self):
@@ -823,19 +835,6 @@ class HIJassApp(ctk.CTk):
             ("CX: n0_LCFS/ne (penetration)", "cx_n0_lcfs_over_ne",
              self._saved.get("models.cx_n0_lcfs_over_ne", 0.02)),
         ], start_row=17)
-        ctk.CTkLabel(models.body, text="Rotation model", anchor="w").grid(
-            row=20, column=0, padx=8, pady=4, sticky="w")
-        self.rotation_model_var = ctk.StringVar(
-            value=self._saved.get("_rotation_model", "Off"))
-        ctk.CTkOptionMenu(
-            models.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var,
-        ).grid(row=21, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
-        self._add_entries(models.body, "models", [
-            ("v_phi manual [m/s] (+=co)", "manual_v_phi_m_s",
-             self._saved.get("models.manual_v_phi_m_s", 0.0)),
-            ("tau_phi / tauE,i (mom. balance)", "tau_phi_over_tauEi",
-             self._saved.get("models.tau_phi_over_tauEi", 1.0)),
-        ], start_row=22)
         self.beam_beam_var = ctk.BooleanVar(value=self._saved.get("_beam_beam", False))
         ctk.CTkCheckBox(
             models.body, text="Beam-beam fusion (reduced, NBI-1 x NBI-2)", variable=self.beam_beam_var,
@@ -859,6 +858,24 @@ class HIJassApp(ctk.CTk):
         self._add_entries(models.body, "models", [
             ("Alpha fraction (0–1, when on)", "f_alpha", self._saved.get("models.f_alpha", 1.0)),
         ], start_row=29)
+        row += 1
+
+        rotation = CollapsibleSection(rail, "Rotation", expanded=False)
+        rotation.grid(row=row, column=0, sticky="ew", pady=4)
+        self.rotation_section = rotation
+        ctk.CTkLabel(rotation.body, text="Rotation model", anchor="w").grid(
+            row=0, column=0, padx=8, pady=4, sticky="w")
+        selection = self._saved.get("_rotation_model", "Off")
+        self.rotation_model_var = ctk.StringVar(value=selection if selection in ROTATION_MODELS else "Off")
+        ctk.CTkOptionMenu(rotation.body, values=list(ROTATION_MODELS), variable=self.rotation_model_var).grid(
+            row=1, column=0, columnspan=2, padx=8, pady=(0, 4), sticky="ew")
+        self._add_entries(rotation.body, "models", [
+            ("Manual toroidal velocity [m/s]", "manual_v_phi_m_s", 0.0),
+            ("Momentum confinement τφ / τE,i", "tau_phi_over_tauEi", 1.0),
+        ], start_row=2)
+        self._add_entries(rotation.body, "rotation", ROTATION_FIELDS, start_row=4)
+        self.rotation_input_note = ctk.CTkLabel(rotation.body, text="", anchor="w", justify="left", wraplength=296)
+        self.rotation_input_note.grid(row=7, column=0, columnspan=2, padx=8, sticky="w")
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -988,6 +1005,14 @@ class HIJassApp(ctk.CTk):
         rotation = ROTATION_MODELS.get(self.rotation_model_var.get())
         dim("models.manual_v_phi_m_s", rotation == "manual")
         dim("models.tau_phi_over_tauEi", rotation == "momentum_balance")
+        for _, field, _ in ROTATION_FIELDS:
+            dim(f"rotation.{field}", rotation == "native_1d")
+        self.rotation_input_note.configure(text=(
+            "Native 1D uses a resolved equilibrium. Run selects Analytical Miller if Models is set to Reduced 0.5D. Negative pinch is inward."
+            if rotation == "native_1d" else "Positive velocity is co-current."
+            if rotation == "manual" else "Global rotation estimate." if rotation == "momentum_balance" else ""
+        ))
+
         dim("aux.ecrh_f_e", powered("aux.p_ecrh_MW"))
         for field in ("icrh_f_e", "icrh_f_i"):
             dim(f"aux.{field}", powered("aux.p_icrh_MW"))
@@ -1014,7 +1039,7 @@ class HIJassApp(ctk.CTk):
         for tv in (self.tv_op, self.tv_scan):
             tv.grid(row=1, column=0, sticky="nsew")
 
-        for name in ("Dashboard", "Beam", "Track", "Equilibrium", "Profiles", "Current",
+        for name in ("Dashboard", "Beam", "Track", "Equilibrium", "Profiles", "Current", "Rotation",
                      "Fusion", "Power", "Results", "Assumptions", "References"):
             self.tv_op.add(name)
         for name in ("Scan", "Summary"):
@@ -1034,6 +1059,7 @@ class HIJassApp(ctk.CTk):
             "Power": self._build_powerflow_tab,
             "Profiles": self._build_profiles_tab,
             "Current": self._build_current_tab,
+            "Rotation": self._build_rotation_tab,
             "Results": self._build_scientific_tab,
             "Fusion": self._build_fusion_tab,
             "Scan": self._build_scan_tab,
@@ -1046,6 +1072,7 @@ class HIJassApp(ctk.CTk):
             "Power": lambda r: self._render_powerflow(r),
             "Profiles": lambda r: self._render_profiles(r),
             "Current": self._render_current,
+            "Rotation": self._render_rotation,
             "Results": self._render_scientific,
             "Fusion": lambda r: self._render_fusion(r),
             "Scan": lambda r: self._render_scan_tab(r),
@@ -1273,6 +1300,83 @@ class HIJassApp(ctk.CTk):
         self.current_fig.set_layout_engine("constrained")
         holder.pack(fill="both", expand=True)
 
+    def _build_rotation_tab(self):
+        tab = self.tv_op.tab("Rotation")
+        controls = ctk.CTkFrame(tab, fg_color="transparent")
+        controls.pack(fill="x", padx=4, pady=3)
+        self.rotation_plot_mode = ctk.StringVar(value="Radial profiles")
+        self.rotation_plot_selector = ctk.CTkSegmentedButton(
+            controls, values=["Radial profiles", "R–Z map"], variable=self.rotation_plot_mode, state="disabled",
+            command=lambda _: self._render_rotation(self.last_result))
+        self.rotation_plot_selector.pack(side="left")
+        self.rotation_readout = ctk.CTkLabel(tab, text="Run the operating point to evaluate rotation.",
+                                             anchor="w", justify="left", wraplength=790)
+        self.rotation_readout.pack(fill="x", padx=8, pady=(4, 6))
+        self.rotation_fig, self.rotation_canvas, holder = self._plot_area(tab, figsize=(9.5, 6.0))
+        self.rotation_fig.set_layout_engine("constrained")
+        holder.pack(fill="both", expand=True)
+
+    def _render_rotation(self, result):
+        self.rotation_fig.clear()
+        solution = result.rotation_profile if result is not None else None
+        self.rotation_plot_selector.configure(state="normal" if solution is not None else "disabled")
+        if solution is None:
+            message = "Run the operating point to evaluate rotation."
+            if result is not None:
+                model = result.model.plasma.rotation_model
+                if result.rotation_error:
+                    message = f"Native 1D · {result.rotation_error}"
+                elif not result.op.feasible:
+                    message = "Rotation is unavailable for this infeasible operating point."
+                elif model == "off":
+                    message = "Rotation is off. Choose a model in the Rotation section of the input rail."
+                else:
+                    label = "Manual velocity" if model == "manual" else "0D momentum balance"
+                    message = f"{label} · vφ = {float(result.op.v_phi_m_s):+.4g} m/s (positive co-current)"
+                    if model == "momentum_balance":
+                        message += f" · Torque = {float(result.op.torque_total_Nm):+.4g} N·m"
+            self.rotation_readout.configure(text=message)
+            self.rotation_canvas.draw_idle()
+            return
+
+        self.rotation_readout.configure(text=(
+            "Native 1D · Local torque from confined beam births · Positive rotation is co-current. "
+            "Return-current torque and orbit redistribution are outside this source model."
+        ))
+        row = solution["samples"][0]
+        if self.rotation_plot_mode.get() == "R–Z map":
+            ax = self.rotation_fig.add_subplot(111)
+            r, z, _ = result.poloidal_flux_grid
+            equilibrium = result.model.equilibrium
+            velocity = project_velocity(equilibrium, solution, r[None, :], z[:, None])
+            limit = max(float(np.abs(velocity.compressed()).max(initial=0.0)), 1.0)
+            image = ax.pcolormesh(r, z, velocity, shading="auto", cmap="RdBu_r", vmin=-limit, vmax=limit)
+            ax.plot(*equilibrium.boundary.contour(), color="0.2", linewidth=1)
+            ax.set(xlabel="R [m]", ylabel="Z [m]", aspect="equal")
+            self.rotation_fig.colorbar(image, ax=ax, label="Toroidal velocity vφ [m/s]")
+        else:
+            omega_ax, shear_ax, torque_ax = self.rotation_fig.subplots(3, 1, sharex=True)
+            psi = np.asarray(solution["psi_n_centres"])
+            omega = np.asarray(row["omega_rad_s"])
+            omega_ax.plot([*psi, 1], [*omega, row["edge_omega_rad_s"]])
+            shear_ax.plot((psi[1:] + psi[:-1]) / 2, np.diff(omega) / np.diff(psi))
+            edges = solution["psi_n_edges"]
+            groups = {direction: np.zeros(len(psi)) for direction in ("co", "counter")}
+            for beam in solution["beam_components"]:
+                groups[beam["direction"]] += row["beam_sources"][beam["id"]]["thermal_torque_Nm"]
+            for direction, torque in groups.items():
+                torque_ax.plot(edges, np.r_[0, np.cumsum(torque)], label=direction.capitalize())
+            torque_ax.plot(edges, np.r_[0, np.cumsum(row["shell_thermal_torque_Nm"])], "k--", label="Net")
+            torque_ax.legend(loc="best")
+            for ax, label in ((omega_ax, "Ωφ [rad/s]"), (shear_ax, "dΩφ/dψₙ [rad/s]"),
+                              (torque_ax, "Cumulative torque [N·m]")):
+                ax.set_ylabel(label)
+                ax.set_xlim(0, 1)
+                ax.axhline(0, color="0.5", linewidth=.6)
+                ax.grid(alpha=.22)
+            torque_ax.set_xlabel("Normalized poloidal flux ψₙ")
+        self.rotation_canvas.draw_idle()
+
     def _build_fusion_tab(self):
         tab = self.tv_op.tab("Fusion")
         self.fusion_view = ctk.StringVar(value="Fusion power")
@@ -1461,7 +1565,12 @@ class HIJassApp(ctk.CTk):
         plasma.enable_equipartition = bool(self.equip_var.get())
         plasma.alpha_heating = bool(self.alpha_var.get())
         plasma.cx_model = CX_MODELS[self.cx_model_var.get()]
-        plasma.rotation_model = ROTATION_MODELS[self.rotation_model_var.get()]
+        rotation_mode = ROTATION_MODELS[self.rotation_model_var.get()]
+        plasma.rotation_model = "off" if rotation_mode == "native_1d" else rotation_mode
+        if rotation_mode == "native_1d":
+            for label, field, _ in ROTATION_FIELDS:
+                number(f"rotation.{field}", label, low=0.0 if field == "diffusivity_m2_s" else None,
+                       strict_low=field == "diffusivity_m2_s")
         plasma.enable_beam_beam = bool(self.beam_beam_var.get())
         plasma.cm_energy_correction = bool(self.cm_energy_var.get())
         if plasma.enable_equipartition and ei_mode in ("neoclassical", "neoclassical_arbA"):
@@ -1640,6 +1749,12 @@ class HIJassApp(ctk.CTk):
             self._refresh_dirty()
             self.status.configure(text="Invalid: " + ", ".join(errors), text_color="#c0504d")
             return False
+        rotation_settings = None
+        if ROTATION_MODELS[self.rotation_model_var.get()] == "native_1d":
+            rotation_settings = NativeRotationSettings(**{
+                field: float(self.entries[f"rotation.{field}"].get()) for _, field, _ in ROTATION_FIELDS})
+            if feedback_fit is None and self.equilibrium_var.get() == DEFAULT_EQUILIBRIUM:
+                self.equilibrium_var.set("Analytical Miller")
         self._snapshot_inputs()
         self._running_input_state = self._input_state()
         self._running = True
@@ -1649,13 +1764,13 @@ class HIJassApp(ctk.CTk):
                                     fg_color="#c0504d", hover_color="#c0504d")
         threading.Thread(target=self._worker,
                          args=(model, self.active_device, self.mode, self._original_preset, particle_settings,
-                               self._fast_ion_settings(), self.equilibrium_var.get(), feedback_fit),
+                               self._fast_ion_settings(), self.equilibrium_var.get(), feedback_fit, rotation_settings),
                          daemon=True).start()
         self.after(80, self._poll_result)
         return True
 
     def _worker(self, model, device, mode, original_preset, particle_settings, fast_ion_settings,
-                equilibrium=DEFAULT_EQUILIBRIUM, feedback_fit=None):
+                equilibrium=DEFAULT_EQUILIBRIUM, feedback_fit=None, rotation_settings=None):
         try:
             point_model = (solve_feedback_model(model, feedback_fit) if feedback_fit is not None
                            else operating_point_model(model, EQUILIBRIUM_MODELS[equilibrium]))
@@ -1671,8 +1786,15 @@ class HIJassApp(ctk.CTk):
             delayed = scan["P_useful"] - (scan["P_e"] + scan["P_i"])
             scan["P_delayed"] = np.where(np.abs(delayed) < 1e-12, 0.0, delayed)
             scan["P_lost_total"] = scan["P_lost"] + scan["P_delayed"]
+            rotation_profile, rotation_error = None, ""
+            if rotation_settings is not None:
+                try:
+                    rotation_profile = solve_operating_point_rotation(point_model, op, rotation_settings)
+                except (ValueError, ArithmeticError, ModuleNotFoundError) as exc:
+                    rotation_error = str(exc)
             result = Result(
                 ok=True, op=op, scan=scan, summary=summary,
+                rotation_settings=rotation_settings, rotation_profile=rotation_profile, rotation_error=rotation_error,
                 volume_m3=point_model.plasma_volume(), model=point_model, device=device, mode=mode,
                 original_preset=original_preset, particle_settings=particle_settings, fast_ion_settings=fast_ion_settings,
                 equilibrium=equilibrium, beam_feedback_fit=feedback_fit, input_plasma=model.plasma,
@@ -1746,10 +1868,11 @@ class HIJassApp(ctk.CTk):
             self.status.configure(text="Inputs changed — press Run", text_color="#d98b00")
         self._render_dashboard(result)
         visible = self._current_visible_tab()
-        for name in ("Beam", "Power", "Profiles", "Fusion", "Scan", "Summary"):
+        for name in ("Beam", "Power", "Profiles", "Rotation", "Fusion", "Scan", "Summary"):
             if name in self._built_tabs:
                 if ((name == "Profiles" and visible != name and self.profile_view.get() == "Fast Ions")
-                        or (name == "Beam" and visible != name and self.dep_view_var.get() == "Deposition and spectra")):
+                        or (name == "Beam" and visible != name and self.dep_view_var.get() == "Deposition and spectra")
+                        or (name == "Rotation" and visible != name)):
                     self._zoom_dirty_tabs.add(name)
                     continue
                 self._tab_renderers[name](result)
@@ -1920,7 +2043,9 @@ class HIJassApp(ctk.CTk):
         ti0 = op.Ti0_keV if prof_on else op.Ti_keV
 
         rotation_mode = getattr(plasma, "rotation_model", "off")
-        if rotation_mode == "off":
+        if result.rotation_settings is not None:
+            v_phi_label = "Native 1D (see Rotation)" if result.rotation_profile else "N/A (see Rotation)"
+        elif rotation_mode == "off":
             v_phi_label = "off"
         elif not op.feasible or not self._available(te0, ti0, op.v_phi_m_s):
             v_phi_label = "N/A"
@@ -3543,7 +3668,10 @@ class HIJassApp(ctk.CTk):
             lines.append("  Escape probability (re-ionization before the wall) is shown but NOT applied: every")
             lines.append("  CX event is conservatively treated as a full loss, per the doc's default.")
         rot_mode = getattr(plasma, "rotation_model", "off")
-        if rot_mode == "off":
+        if result.rotation_settings is not None:
+            lines.append("Native 1D toroidal rotation: see the Rotation tab for profiles and source assumptions.")
+            lines.append("  Rotation is evaluated after the stationary-target operating-point solve.")
+        elif rot_mode == "off":
             lines.append("Bulk toroidal rotation: off (v_phi=0, beam-target reactivity uses a stationary target)")
         else:
             if rot_mode == "manual":
@@ -3794,6 +3922,8 @@ class HIJassApp(ctk.CTk):
         self.rotation_model_var.set("Off")
         self._set_entry("models.manual_v_phi_m_s", 0.0)
         self._set_entry("models.tau_phi_over_tauEi", 1.0)
+        for _, field, default in ROTATION_FIELDS:
+            self._set_entry(f"rotation.{field}", default)
         self.equip_var.set(True)
         self.alpha_var.set(True)
         self._set_entry("models.f_alpha", models.get("f_alpha", 0.0))
@@ -3938,6 +4068,7 @@ class HIJassApp(ctk.CTk):
             controls[f"beam{i}_shine_through"] = "Manual"
             controls[f"beam{i}_co_current"] = "co"
         entries.update({f"diagnostics.{field}": default for _, field, default in PARTICLE_FIELDS})
+        entries.update({f"rotation.{field}": default for _, field, default in ROTATION_FIELDS})
         self._apply_config_inputs(entries, controls, "NEW MACHINE", None)
 
     def _particle_settings(self):
@@ -4014,6 +4145,8 @@ class HIJassApp(ctk.CTk):
             "machine_name": self.active_device, "units": self.CONFIG_UNITS,
             "inputs": inputs, "controls": controls, **self._diagnostic_config(self._particle_settings(), self._fast_ion_settings()),
         }
+        if controls["rotation_model"] != "native_1d" and inputs["rotation"] == dataclasses.asdict(ROTATION_DEFAULTS):
+            del inputs["rotation"]
         if self._original_preset is not None:
             document["original_preset"] = self._original_preset
         return document
@@ -4054,11 +4187,12 @@ class HIJassApp(ctk.CTk):
             if section != "diagnostics":
                 groups.setdefault(section, set()).add(field)
         inputs = document["inputs"]
-        self._require_config_keys(inputs, groups, "inputs")
+        self._require_config_keys(inputs, groups.keys() - {"rotation"}, "inputs", optional=("rotation",))
         entries = {}
         for section, fields in groups.items():
-            self._require_config_keys(inputs[section], fields, f"inputs.{section}")
-            for field, value in inputs[section].items():
+            block = inputs.get(section, dataclasses.asdict(ROTATION_DEFAULTS) if section == "rotation" else None)
+            self._require_config_keys(block, fields, f"inputs.{section}")
+            for field, value in block.items():
                 key = f"{section}.{field}"
                 if value is None:
                     entries[key] = ""
@@ -4261,6 +4395,8 @@ class HIJassApp(ctk.CTk):
             "summary": result.summary,
             **self._diagnostic_config(result.particle_settings, result.fast_ion_settings),
         }
+        if result.rotation_settings is not None:
+            record["native_rotation"] = dataclasses.asdict(result.rotation_settings)
         if result.beam_feedback_fit is not None:
             record["beam_feedback_fit"] = result.beam_feedback_fit
 
@@ -4328,6 +4464,18 @@ class HIJassApp(ctk.CTk):
         except (ValueError, OverflowError) as exc:
             self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
             return
+        native_rotation = record.get("native_rotation")
+        if native_rotation is not None:
+            try:
+                defaults = dataclasses.asdict(ROTATION_DEFAULTS)
+                self._require_config_keys(native_rotation, defaults.keys(), "native_rotation")
+                if any(type(value) not in (int, float) or not math.isfinite(value)
+                       for value in native_rotation.values()) or native_rotation["diffusivity_m2_s"] <= 0:
+                    raise ValueError("Native rotation requires finite settings and positive diffusivity.")
+            except (ValueError, OverflowError) as exc:
+                self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
+                return
+
         feedback_fit = record.get("beam_feedback_fit")
         if feedback_fit is not None:
             try:
@@ -4385,6 +4533,10 @@ class HIJassApp(ctk.CTk):
         set_by_label(self.orbit_model_var, ORBIT_MODELS, plasma_dict.get("orbit_model", "large_aspect"))
         set_by_label(self.cx_model_var, CX_MODELS, plasma_dict.get("cx_model", "manual_fraction"))
         set_by_label(self.rotation_model_var, ROTATION_MODELS, plasma_dict.get("rotation_model", "off"))
+        for field, value in (native_rotation or dataclasses.asdict(ROTATION_DEFAULTS)).items():
+            set_entry(f"rotation.{field}", value)
+        if native_rotation is not None:
+            self.rotation_model_var.set("Native 1D")
         self.beam_beam_var.set(bool(plasma_dict.get("enable_beam_beam", False)))
         self.equip_var.set(bool(plasma_dict.get("enable_equipartition", False)))
         self.alpha_var.set(bool(plasma_dict.get("alpha_heating", False)))

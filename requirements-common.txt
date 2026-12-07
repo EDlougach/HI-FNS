@@ -1,5 +1,6 @@
 customtkinter>=5.2.2
 matplotlib>=3.8.0
 numpy>=1.26.0
+jsonschema>=4.18,<5
 # Shared physics library pinned to a release tag.
 hotjass @ git+https://github.com/EDlougach/hotjass@v0.9.0
