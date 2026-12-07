@@ -9,7 +9,7 @@ from tkinter import filedialog
 import customtkinter as ctk
 import numpy as np
 
-from beam_feedback import (load_profiles, operating_point_profiles, preparation_settings,
+from beam_feedback import (GC_METHOD_LABELS, load_profiles, operating_point_profiles, preparation_settings,
                            prepare_profiles, save_profiles, solve_feedback_model)
 
 
@@ -98,9 +98,17 @@ class BeamFeedbackView(ctk.CTkFrame):
         meta = raw["source"]
         source = {"gc": "Guiding-centre Track", "fixed_surface": "Fixed-surface Track",
                   "operating_point": "Operating point"}[meta["kind"]]
-        horizon = f" · GC horizon {meta['horizon_fraction']:.3g}" if meta["kind"] == "gc" else ""
+        horizon = ""
+        if "horizon_fraction" in meta:
+            horizon = f" · GC horizon {meta['horizon_fraction']:.3g}"
+        elif "horizon_s" in meta:
+            horizon = f" · GC horizon {meta['horizon_s'] * 1e6:.3g} μs"
+        tracking = meta.get("tracking", {})
+        source = GC_METHOD_LABELS.get(tracking.get("method"), source)
+        fallback = (f" · {sum(tracking['fallback_reasons'].values())} direct fallbacks"
+                    if tracking.get("method") == "hybrid_gc" else "")
         filename = f"{self.loaded_path.name} · " if self.source.get() == "Saved profiles" else ""
-        self.provenance.configure(text=f"{filename}{meta['device']} · {meta['equilibrium']} · {source}{horizon}")
+        self.provenance.configure(text=f"{filename}{meta['device']} · {meta['equilibrium']} · {source}{horizon}{fallback}")
 
     def _buttons(self):
         busy = self.solve_messages is not None

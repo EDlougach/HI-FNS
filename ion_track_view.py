@@ -1,4 +1,4 @@
-"""Desktop controls and plots for independent fixed-surface NBI workers."""
+"""Desktop controls and plots for independent NBI tracking workers."""
 
 from copy import deepcopy
 from importlib.util import find_spec
@@ -8,7 +8,7 @@ from pathlib import Path
 from time import monotonic
 from tkinter import filedialog
 
-from beam_feedback import save_profiles, tracked_profiles
+from beam_feedback import GC_METHOD_LABELS, save_profiles, tracked_profiles
 
 import customtkinter as ctk
 import numpy as np
@@ -16,6 +16,32 @@ from hotjass import physics
 from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+
+
+FIXED_SURFACE = "Fixed surface"
+GC_PROGRESS = {"integrating": "Integrating", "tracing": "Tracing orbit", "averaging": "Averaging cycles",
+               "direct": "Direct integration", "sampling": "Sampling"}
+GC_FALLBACK_LABELS = {
+    "near-lcfs": "near LCFS", "lcfs": "LCFS crossing", "near-thermal": "near thermal cutoff",
+    "thermal": "thermal cutoff", "partial-cycle": "short horizon", "no-phase-return": "no orbit return",
+    "incomplete-cycle": "incomplete orbit", "phase-closure": "orbit closure",
+    "trapped-passing-guard": "trapped–passing guard", "orbit-class-change": "orbit class changed",
+    "period-change": "period changed", "shell-residence-change": "shell residence changed",
+    "drag-or-phase-guard": "drag or phase limit", "horizon": "zero horizon",
+}
+
+
+def gc_fallback_label(reason):
+    original = reason.removeprefix("rejected-")
+    label = GC_FALLBACK_LABELS.get(original, original)
+    return f"retraced after {label}" if reason != original else label
+
+
+def track_method_label(data):
+    tracking = data.get("gc_tracking") or {}
+    if data.get("drift_horizon_fraction") is None and data.get("drift_horizon_s") is None:
+        return FIXED_SURFACE
+    return GC_METHOD_LABELS.get(tracking.get("method"), "Direct GC")
 
 
 def radial_mean_energy(moments):
@@ -42,12 +68,19 @@ def run_tracker(pipe, running, stopped, args, settings):
 
         last_update = float("-inf")
         has_tracked_data = False
+        last_special_stage = None
 
         def publish(result):
-            nonlocal last_update, has_tracked_data
+            nonlocal last_update, has_tracked_data, last_special_stage
             now = monotonic()
             populated = np.any(np.isin(result["outcomes"], ("passing", "trapped", "axis", "thermal", "lcfs", "horizon")))
-            if now - last_update >= 0.4 or (populated and not has_tracked_data):
+            active = result.get("active_orbit") or {}
+            stage = active.get("stage", "")
+            marker_stage = (active.get("marker"), stage)
+            special = (stage == "averaging" or stage.startswith("direct:")) and marker_stage != last_special_stage
+            if special:
+                last_special_stage = marker_stage
+            if special or now - last_update >= 0.4 or (populated and not has_tracked_data):
                 pipe.send(("progress", result))
                 last_update = now
                 has_tracked_data = populated
@@ -75,12 +108,15 @@ class IonTrackView(ctk.CTkFrame):
         self.state = "idle"
         self.tracker_available = False
         self.fitted_tracker_available = False
+        self.hybrid_tracker_available = False
         if find_spec("beamplasma.track_drifts") is not None:
-            from beamplasma.tracking import track_beam
+            from beamplasma import tracking
 
-            parameters = signature(track_beam).parameters
+            parameters = signature(tracking.track_beam).parameters
             self.tracker_available = "drift_horizon_fraction" in parameters
             self.fitted_tracker_available = "equilibrium" in parameters
+            self.hybrid_tracker_available = ("hybrid_gc" in parameters
+                                             and "hybrid_gc" in getattr(tracking, "GC_TRACKING_METHODS", ()))
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", pady=4)
         self.start_button, self.pause_button, self.stop_button = (
@@ -93,10 +129,18 @@ class IonTrackView(ctk.CTkFrame):
         for label, entry in (("Rays / beam", self.ray_entry), ("Step [mm]", self.step_entry)):
             ctk.CTkLabel(bar, text=label).pack(side="left", padx=(8, 3))
             entry.pack(side="left")
-        self.drifts = ctk.CTkCheckBox(bar, text="Radial drifts", command=self._update_sampling_controls)
-        self.drifts.pack(side="left", padx=8)
-        self.horizon_entry = ctk.CTkEntry(bar, width=84, placeholder_text="0–1")
-        self.horizon_label = ctk.CTkLabel(bar, text="Horizon fraction")
+        method_bar = ctk.CTkFrame(self, fg_color="transparent")
+        method_bar.pack(fill="x", padx=6)
+        ctk.CTkLabel(method_bar, text="Tracking method").pack(side="left", padx=(0, 5))
+        methods = [FIXED_SURFACE, GC_METHOD_LABELS["direct_gc"]]
+        if self.hybrid_tracker_available:
+            methods.append(GC_METHOD_LABELS["hybrid_gc"])
+        self.method = ctk.StringVar(value=FIXED_SURFACE)
+        self.method_menu = ctk.CTkOptionMenu(method_bar, values=methods, variable=self.method, width=135,
+                                             command=lambda _: self._update_sampling_controls())
+        self.method_menu.pack(side="left")
+        self.horizon_entry = ctk.CTkEntry(method_bar, width=84, placeholder_text="0–1")
+        self.horizon_label = ctk.CTkLabel(method_bar, text="Horizon fraction")
         self.status = ctk.CTkLabel(self, text="Run a Miller or Calculated 2D operating point to track beam ions.",
                                    anchor="w", justify="left", wraplength=680)
         self.status.pack(fill="x", padx=6)
@@ -147,7 +191,9 @@ class IonTrackView(ctk.CTkFrame):
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.status.configure(text=f"Could not save Track profiles: {error}")
             return
-        mode = "GC" if raw["source"]["kind"] == "gc" else "fixed-surface"
+        source = raw["source"]
+        mode = (GC_METHOD_LABELS.get(source.get("tracking", {}).get("method"), "GC")
+                if source["kind"] == "gc" else FIXED_SURFACE)
         self.status.configure(text=f"Saved {mode} Track profiles to {Path(path).name}")
 
     def _can_track(self, result):
@@ -176,9 +222,9 @@ class IonTrackView(ctk.CTkFrame):
             self._show_status()
 
     def _update_sampling_controls(self):
-        for widget in (self.ray_entry, self.step_entry, self.drifts, self.horizon_entry):
+        for widget in (self.ray_entry, self.step_entry, self.method_menu, self.horizon_entry):
             widget.configure(state="disabled" if self.workers else "normal")
-        if self.drifts.get():
+        if self.method.get() != FIXED_SURFACE:
             self.horizon_label.pack(side="left", padx=(4, 3))
             self.horizon_entry.pack(side="left")
             self.horizon_hint.pack(after=self.status, fill="x", padx=6)
@@ -192,7 +238,7 @@ class IonTrackView(ctk.CTkFrame):
         ray_count = int(rays) if rays else None
         step_mm = float(step) if step else None
         horizon_fraction = None
-        if self.drifts.get():
+        if self.method.get() != FIXED_SURFACE:
             try:
                 horizon_fraction = float(self.horizon_entry.get())
             except ValueError:
@@ -203,8 +249,11 @@ class IonTrackView(ctk.CTkFrame):
             raise ValueError("Rays per beam must be an integer from 1 to 1000.")
         if step_mm is not None and (not np.isfinite(step_mm) or step_mm < .1):
             raise ValueError("Birth step must be at least 0.1 mm.")
-        return dict(ray_count=ray_count, step_m=None if step_mm is None else step_mm * 1e-3,
-                    drift_horizon_fraction=horizon_fraction)
+        settings = dict(ray_count=ray_count, step_m=None if step_mm is None else step_mm * 1e-3,
+                        drift_horizon_fraction=horizon_fraction)
+        if self.method.get() == GC_METHOD_LABELS["hybrid_gc"]:
+            settings["hybrid_gc"] = True
+        return settings
 
     def start(self):
         if self.state == "paused":
@@ -340,9 +389,12 @@ class IonTrackView(ctk.CTkFrame):
         parts = [self.state.capitalize()]
         if self.snapshot is not None:
             parts.append(f"{self.snapshot.device} · {self.snapshot.equilibrium_name}")
-        horizon = next((data.get("drift_horizon_fraction") for data in self.data if data), None)
+        first = next((data for data in self.data if data), {})
+        horizon = first.get("drift_horizon_fraction")
         if horizon is not None:
-            parts.append(f"GC drifts · {horizon * 100:g}% of estimated slowing-down time")
+            parts.append(f"{track_method_label(first)} · {horizon * 100:g}% of estimated slowing-down time")
+        elif first.get("drift_horizon_s") is not None:
+            parts.append(f"{track_method_label(first)} · {first['drift_horizon_s'] * 1e6:g} μs")
         for i, data in enumerate(self.data):
             if data:
                 pending = np.isin(data["outcomes"], ("pending", "tracking"))
@@ -358,9 +410,16 @@ class IonTrackView(ctk.CTkFrame):
                              + (f" · {unresolved} unresolved" if unresolved else "")
                              + (f" · {crossings} LCFS" if crossings else "")
                              + (f" · {timed_out} at horizon" if timed_out else "") + excursion)
+                tracking = data.get("gc_tracking") or {}
+                if tracking.get("method") == "hybrid_gc":
+                    reasons = tracking["fallback_reasons"]
+                    summary = ", ".join(f"{gc_fallback_label(reason)} {count}" for reason, count in sorted(reasons.items()))
+                    parts.append(f"NBI {i + 1} · {tracking['averaged_markers']} markers averaged · "
+                                 f"{sum(reasons.values())} direct fallbacks" + (f" ({summary})" if summary else ""))
                 orbit = data.get("active_orbit")
                 if orbit:
-                    stage = "Integrating" if orbit["stage"] == "integrating" else "Sampling"
+                    phase, _, reason = orbit["stage"].partition(":")
+                    stage = f"Direct fallback ({gc_fallback_label(reason)})" if reason else GC_PROGRESS.get(phase, "Integrating")
                     parts.append(f"NBI {i + 1} · {stage} marker {orbit['marker']} ({orbit['energy_keV']:g} keV) · "
                                  f"{orbit['elapsed_s'] * 1e3:.3g}/{orbit['horizon_s'] * 1e3:.3g} ms")
             elif i in self.workers and i not in self.errors:
@@ -538,7 +597,7 @@ class IonTrackView(ctk.CTkFrame):
                     self._empty(ax, index)
                     continue
                 self._cross_section(ax, data)
-                mode = "GC" if data.get("drift_horizon_fraction") is not None else "Fixed-surface"
+                mode = track_method_label(data)
                 ax.set_title(f"NBI {index + 1} · {mode} · {kind}")
                 paths = data.get("orbits", {}).get(kind, ())
                 for orbit in paths:

@@ -42,10 +42,13 @@ aperture use deterministic equal-weight sampling of its truncated Gaussian
 power profile. The caption reports the number of rays and markers actually
 used by each beamline.
 
-**Radial drifts** enables finite-horizon guiding-centre integration for
-passing and trapped ions. It uses curvature and grad-B drifts, mirroring,
-and local classical drag, with the GC launched at the birth position.
-Enter a **Horizon fraction** from 0 to 1. Each marker has its own time limit:
+Choose a **Tracking method**. **Fixed surface** is the default.
+**Direct GC** integrates the drift orbit and is the reference method.
+**Hybrid GC** uses the same drift model and can reuse complete transits
+or bounces when its orbit checks pass. Both GC methods use curvature
+and grad-B drifts, mirroring and local classical drag from the birth
+position. Enter a **Horizon fraction** from 0 to 1 for either GC method.
+Each marker has its own time limit:
 the fraction times the classical slowing-down time from its birth energy
 to the local ion temperature, estimated with density and temperatures at
 its birth position. During orbit integration the drag and thermal cutoff
@@ -60,9 +63,12 @@ guiding-centre approximation near the LCFS.
 
 Long drift integrations check **Pause** and **Stop** within each marker.
 A stopped marker contributes no unfinished trajectory to the results.
-The Track caption reports the active marker's simulated time and horizon
-while it integrates. The processed count and the residence plots update
-when the marker finishes.
+The Track caption reports the active marker's simulated time and horizon.
+For Hybrid GC it also shows tracing, cycle reuse and direct integration.
+The beamline status counts markers that reused cycles and markers that
+needed fallback, with the reason. A routine final partial cycle after
+successful reuse is part of Hybrid GC. It adds no fallback count. The
+processed count and residence plots update when the marker finishes.
 
 ## Model and interpretation
 
@@ -228,8 +234,38 @@ passed the accuracy checks and fell short of the 10× PONTE speed target.
 A synthetic 128.3-transit test reused 123 cycles and cut the number of
 RHS evaluations from 19,550 to 877. The terminal points differed by
 0.58 mm, and both heat channels agreed within 0.001%. This isolates the
-benefit of cycle reuse on a regular orbit. The Track GUI still uses
-direct GC.
+benefit of cycle reuse on a regular orbit.
+
+## Stage 4 Track and feedback integration
+
+Hybrid GC is opt-in. The Stage 4 BeamPlasma worker provides method
+and fallback diagnostics. Completed GC profile files record the horizon,
+method, worker version, solver tolerances, step scale, radial lookup and
+birth sampling settings. Hybrid files also record reuse limits and
+fallback counts. Earlier profile files still load with their original
+provenance.
+
+Use a matched fitted PONTE batch to compare the prepared pressure and
+toroidal-current targets, achieved plasma current and q95.
+
+```sh
+.venv/bin/python -E -s -m benchmarks.ponte_direct_gc --provider fitted --marker co-passing --marker near-loss --horizon-us 16 --compare-hybrid --output ponte-batch.json
+.venv/bin/python -E -s -m benchmarks.ponte_gc_feedback ponte-batch.json --output ponte-feedback.json
+```
+
+The two 120 keV fixture launches share the full-energy post-prompt
+birth rate equally. One exercises cycle reuse and one exercises the
+direct LCFS crossing. The feedback check saves and reloads each
+profile, then uses the same PONTE smoothing and relaxation for both
+fixed-boundary fits. The orbit batch is a controlled comparison of
+the two tracking methods on one fitted field.
+
+The release comparison reused three transits on the co-passing marker and
+handled the near-loss marker directly. The co-passing run took 220.8 s
+with Direct GC and 74.5 s with Hybrid GC (2.96× faster). The prepared
+pressure and current targets had normalized L1 differences of 6.30e-8
+and 1.48e-8, respectively. Both feedback fits achieved 1.501746 MA for
+the requested 1.50 MA, with q95 = 3.463822 to six decimals.
 
 ## Manual beam feedback
 

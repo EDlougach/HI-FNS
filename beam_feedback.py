@@ -1,5 +1,6 @@
 """Portable beam profiles and one fixed-boundary equilibrium feedback step."""
 
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -18,6 +19,7 @@ PRESSURE = ("p_parallel_Pa", "p_perpendicular_Pa")
 CURRENT = ("j_fast_A_m2", "j_nb_A_m2")
 ARRAYS = ("rho_volume_edges", "psi_n_edges", "volume_m3", "area_m2", *PRESSURE, *CURRENT, "shielding")
 FIT_KEYS = ("psi_n", "pressure_Pa", "shell_edges", "target_j_phi_A_m2", "edge_f_T_m", "seed_current_A")
+GC_METHOD_LABELS = {"direct_gc": "Direct GC", "hybrid_gc": "Hybrid GC"}
 
 
 def _vector(values, length, label):
@@ -35,6 +37,50 @@ def _edges(values, label, maximum=4097):
     return edges
 
 
+def _gc_provenance(info):
+    if not isinstance(info, dict) or info.get("method") not in tuple(GC_METHOD_LABELS):
+        raise ValueError("Invalid GC tracking method.")
+    method = info["method"]
+    values = info.get("settings")
+    if not isinstance(values, dict):
+        raise ValueError("Missing GC tracking settings.")
+    settings = {}
+    for key in ("beamplasma_version", "radial_lookup"):
+        if not isinstance(values.get(key), str) or not values[key]:
+            raise ValueError(f"Missing GC setting {key}.")
+        settings[key] = values[key]
+    for key in ("rtol", "atol", "max_step_scale", "birth_step_m", "max_energy_change_fraction"):
+        value = values.get(key)
+        if value is None and (key == "birth_step_m" or (key == "max_energy_change_fraction" and method == "direct_gc")):
+            continue
+        if type(value) not in (int, float) or not np.isfinite(value) or value <= 0:
+            raise ValueError(f"Invalid GC setting {key}.")
+        settings[key] = value
+    if settings["max_step_scale"] > 1 or settings.get("max_energy_change_fraction", 1) > 1:
+        raise ValueError("GC step scales and energy fractions must be at most 1.")
+    for key in ("ray_count", "max_cycles_per_block"):
+        value = values.get(key)
+        if value is None and (key == "ray_count" or method == "direct_gc"):
+            continue
+        if type(value) is not int or value < 1:
+            raise ValueError(f"Invalid GC setting {key}.")
+        settings[key] = value
+    tracking = dict(method=method, settings=settings)
+    if method == "hybrid_gc":
+        for key in ("averaged_markers", "averaged_cycles"):
+            count = info.get(key)
+            if type(count) is not int or count < 0:
+                raise ValueError(f"Invalid Hybrid GC count {key}.")
+            tracking[key] = count
+        reasons = info.get("fallback_reasons")
+        if not isinstance(reasons, dict) or any(
+                not isinstance(key, str) or not key or type(count) is not int or count < 1
+                for key, count in reasons.items()):
+            raise ValueError("Invalid Hybrid GC fallback counts.")
+        tracking["fallback_reasons"] = dict(reasons)
+    return tracking
+
+
 def _validated_profiles(raw):
     if not isinstance(raw, dict):
         raise ValueError("Beam profiles must be a JSON object.")
@@ -50,10 +96,20 @@ def _validated_profiles(raw):
     source = dict(kind=meta["kind"], device=meta["device"], equilibrium=meta["equilibrium"],
                   current_frame=CURRENT_FRAME, ip_A=float(ip), bt_T=float(bt), axis_m=axis.tolist())
     if source["kind"] == "gc":
-        horizon = _vector([meta.get("horizon_fraction")], 1, "GC horizon")[0]
-        if not 0 < horizon <= 1:
-            raise ValueError("GC horizon fraction must be in (0, 1].")
-        source["horizon_fraction"] = float(horizon)
+        if "horizon_s" in meta:
+            if "horizon_fraction" in meta:
+                raise ValueError("Specify only one GC horizon.")
+            horizon = _vector([meta["horizon_s"]], 1, "GC horizon")[0]
+            if horizon <= 0:
+                raise ValueError("GC horizon in seconds must be positive.")
+            source["horizon_s"] = float(horizon)
+        else:
+            horizon = _vector([meta.get("horizon_fraction")], 1, "GC horizon")[0]
+            if not 0 < horizon <= 1:
+                raise ValueError("GC horizon fraction must be in (0, 1].")
+            source["horizon_fraction"] = float(horizon)
+        if "tracking" in meta:
+            source["tracking"] = _gc_provenance(meta["tracking"])
     rho = _edges(raw.get("rho_volume_edges"), "Volume-radius edges")
     psi = _vector(raw.get("psi_n_edges"), len(rho), "Normalized-flux edges")
     _edges(psi, "Normalized-flux edges")
@@ -189,12 +245,14 @@ def tracked_profiles(result, data, current):
         raise ValueError("The completed Track run has no beam profiles.")
     first = data[0]
     rho = np.asarray(first["radial_edges"])
-    horizon = first.get("drift_horizon_fraction")
+    horizon_fraction, horizon_s = (first.get(key) for key in ("drift_horizon_fraction", "drift_horizon_s"))
+    horizon = horizon_fraction if horizon_fraction is not None else horizon_s
     if horizon is not None and horizon <= 0:
         raise ValueError("A GC run needs a nonzero horizon for profile export.")
     if any("radial_j_phi" not in row or "radial_moments" not in row for row in data):
         raise ValueError("Rerun Track with the updated BeamPlasma worker to export its profiles.")
-    if any(row.get("drift_horizon_fraction") != horizon or not np.array_equal(row["radial_edges"], rho) for row in data):
+    if any((row.get("drift_horizon_fraction"), row.get("drift_horizon_s")) != (horizon_fraction, horizon_s)
+           or not np.array_equal(row["radial_edges"], rho) for row in data):
         raise ValueError("Track beamlines have mismatched radial grids or tracking settings.")
     density, parallel, perpendicular = sum(row["radial_moments"] for row in data)
     if not np.any(density > 0):
@@ -207,7 +265,25 @@ def tracked_profiles(result, data, current):
     shielding = np.interp((rho[:-1] + rho[1:]) / 2, current.rho, current.shielding)
     source = source_metadata(result, "fixed_surface" if horizon is None else "gc")
     if horizon is not None:
-        source["horizon_fraction"] = horizon
+        if horizon_fraction is not None:
+            source["horizon_fraction"] = horizon_fraction
+        if horizon_s is not None:
+            source["horizon_s"] = horizon_s
+        tracked = [row.get("gc_tracking") for row in data]
+        if any(info is not None for info in tracked):
+            provenance = [_gc_provenance(info) for info in tracked]
+            method, settings = (provenance[0][key] for key in ("method", "settings"))
+            if any(info["method"] != method or info["settings"] != settings for info in provenance):
+                raise ValueError("Track beamlines have mismatched GC methods or numerical settings.")
+            totals = dict(method=method, settings=settings)
+            if method == "hybrid_gc":
+                reasons = Counter()
+                for info in provenance:
+                    reasons.update(info["fallback_reasons"])
+                totals.update(averaged_markers=sum(info["averaged_markers"] for info in provenance),
+                              averaged_cycles=sum(info["averaged_cycles"] for info in provenance),
+                              fallback_reasons=dict(reasons))
+            source["tracking"] = totals
     return _validated_profiles(dict(source=source, **geometry, p_parallel_Pa=parallel, p_perpendicular_Pa=perpendicular,
                                     j_fast_A_m2=j_fast, j_nb_A_m2=j_fast * shielding, shielding=shielding))
 

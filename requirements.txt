@@ -1,3 +1,3 @@
 -r requirements-common.txt
 # BeamPlasma revision for standalone installs.
-beamplasma @ git+https://github.com/EDlougach/BeamPlasma@4a21bb9535ad5cd6cc443dfacb8f8dd39954d9f8
+beamplasma @ git+https://github.com/EDlougach/BeamPlasma@89061bc912bcd6271c30ce3cec4f4151d5662f84

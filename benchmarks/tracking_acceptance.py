@@ -122,6 +122,29 @@ class TrackingAcceptance(unittest.TestCase):
                                sum(ledger[key] for key in ("electron_W", "ion_W", "thermalization_W",
                                                            "lcfs_W", "horizon_W", "unresolved_W")), places=5)
 
+    def test_hybrid_worker_reports_direct_fallbacks(self):
+        from beamplasma.tracking import track_beam
+
+        base = desktop_model(Path(__file__).resolve().parents[1] / "hi_fns_app.py", "PONTE")
+        model = EquilibriumModel(base, "analytical_miller")
+        op = model.operating_point()
+        background = (op.rho_profile, op.ne_profile_m3, op.Te_profile_keV,
+                      op.Ti_profile_keV, op.n_fuel_profile_m3)
+        args = (base.plasma, base.beams[0], model.provider, background, [op.f_capture[0]])
+        options = dict(checkpoint=lambda: True, publish=lambda _: None, ray_count=1,
+                       step_m=.3, drift_horizon_s=1e-8)
+        direct = track_beam(*args, **options)
+        hybrid = track_beam(*args, hybrid_gc=True, **options)
+        tracking = hybrid["gc_tracking"]
+        self.assertEqual(direct["gc_tracking"]["method"], "direct_gc")
+        self.assertEqual(tracking["method"], "hybrid_gc")
+        self.assertEqual(tracking["averaged_markers"], 0)
+        self.assertGreater(tracking["fallback_reasons"].get("partial-cycle", 0), 0)
+        self.assertEqual(sum(tracking["fallback_reasons"].values()),
+                         np.count_nonzero(np.isin(hybrid["outcomes"], ("horizon", "lcfs", "thermal"))))
+        np.testing.assert_array_equal(direct["outcomes"], hybrid["outcomes"])
+        np.testing.assert_allclose(direct["radial_j_phi"], hybrid["radial_j_phi"], rtol=1e-11, atol=1e-12)
+
     def test_fraction_scales_each_marker_at_birth(self):
         from types import SimpleNamespace
         from beamplasma.track_drifts import drift_track

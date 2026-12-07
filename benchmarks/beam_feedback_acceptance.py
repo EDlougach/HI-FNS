@@ -61,17 +61,35 @@ class BeamFeedbackAcceptance(unittest.TestCase):
         )
         result = SimpleNamespace(model=model, device="Test machine", equilibrium_name="Analytical Miller")
         current = SimpleNamespace(rho=[0, 1], shielding=[.5, .5])
-        for horizon, kind in ((None, "fixed_surface"), (.05, "gc")):
-            with self.subTest(kind=kind), TemporaryDirectory() as work:
+        direct = dict(method="direct_gc", settings=dict(beamplasma_version="0.1.0.dev10",
+                                                         radial_lookup="screened_miller",
+                                                         rtol=2e-6, atol=1e-8, max_step_scale=1.))
+        hybrid = dict(method="hybrid_gc", settings=dict(direct["settings"], max_cycles_per_block=32,
+                                                       max_energy_change_fraction=.015),
+                      averaged_markers=1, averaged_cycles=3, fallback_reasons={"near-lcfs": 1})
+        cases = ((None, None, None), (.05, None, None), (.05, None, direct), (None, 16e-6, hybrid))
+        for fraction, seconds, tracking in cases:
+            kind = "fixed_surface" if fraction is None and seconds is None else "gc"
+            with self.subTest(kind=kind, tracking=tracking), TemporaryDirectory() as work:
                 radial = dict(
-                    radial_edges=[0, .5, 1], drift_horizon_fraction=horizon, shell_volume=[2, 6],
+                    radial_edges=[0, .5, 1], drift_horizon_fraction=fraction, drift_horizon_s=seconds,
+                    gc_tracking=tracking, shell_volume=[2, 6],
                     radial_moments=np.array([[1, 2], [3, 4], [5, 6]]), radial_j_phi=np.array([-5, 2]),
                 )
                 path = Path(work) / "tracked-beam-profiles.json"
                 save_profiles(path, tracked_profiles(result, [radial], current))
                 recorded, _ = load_profiles(path)
                 self.assertEqual(recorded["source"]["kind"], kind)
-                self.assertEqual(recorded["source"].get("horizon_fraction"), horizon)
+                self.assertEqual(recorded["source"].get("horizon_fraction"), fraction)
+                self.assertEqual(recorded["source"].get("horizon_s"), seconds)
+                self.assertEqual(recorded["source"].get("tracking"), tracking)
+                if tracking == hybrid:
+                    combined = tracked_profiles(result, [radial, radial], current)["source"]["tracking"]
+                    self.assertEqual(combined["fallback_reasons"], {"near-lcfs": 2})
+                    self.assertEqual(combined["averaged_markers"], 2)
+                    self.assertEqual(combined["averaged_cycles"], 6)
+                    with self.assertRaisesRegex(ValueError, "mismatched GC methods"):
+                        tracked_profiles(result, [radial, dict(radial, gc_tracking=direct)], current)
                 np.testing.assert_array_equal(recorded["j_fast_A_m2"], [-5, 2])
                 np.testing.assert_array_equal(recorded["j_nb_A_m2"], [-2.5, 1])
 
