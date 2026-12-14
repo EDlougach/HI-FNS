@@ -70,10 +70,19 @@ def _background(model, point, psi):
         "ion_temperature_keV": (point.Ti_profile_keV, point.Ti_keV),
         "thermal_ion_mass_density_kg_m3": (density if len(point.rho_profile) else [], point.n_thermal_m3 * mean_mass),
     }
-    return {
+    background = {
         key: (np.interp(rho, point.rho_profile, values) if len(values) else np.full_like(rho, bulk)).tolist()
         for key, (values, bulk) in profiles.items()
     }
+    mass_density = np.asarray(background["thermal_ion_mass_density_kg_m3"])
+    invalid = np.flatnonzero(~np.isfinite(mass_density) | (mass_density <= 0))
+    if invalid.size:
+        raise ValueError(
+            f"The operating point gives no positive thermal-ion mass density in {invalid.size} "
+            f"rotation shell(s), starting at volume radius ρ={rho[invalid[0]]:.3f}. "
+            "Try increasing central electron density while keeping the beam power fixed."
+        )
+    return background
 
 
 def _beam_sources(model, point, psi):
@@ -145,3 +154,62 @@ def project_velocity(equilibrium, solution, radius, height):
     omega = np.interp(rho**2, [*solution["psi_n_centres"], 1],
                       [*sample["omega_rad_s"], sample["edge_omega_rad_s"]])
     return np.ma.masked_invalid(radius * omega)
+
+
+def theta_averaged_velocity(equilibrium, psi_n, omega):
+    """Average RΩ uniformly in geometric poloidal angle about the magnetic axis."""
+    axis_r, axis_z = equilibrium.axis
+    mean_radius = []
+    for psi in psi_n:
+        if psi == 0:
+            mean_radius.append(axis_r)
+            continue
+        r, z = equilibrium.surface(np.sqrt(psi), n_points=256)
+        theta = np.arctan2(z - axis_z, r - axis_r)
+        dtheta = np.abs(np.diff(np.unwrap(theta)))
+        mean_radius.append(np.average((r[1:] + r[:-1]) / 2, weights=dtheta))
+    return np.asarray(omega) * mean_radius
+
+
+def cumulative_torque(solution):
+    """Cumulative local torque per injection direction and in total."""
+    sample = solution["samples"][0]
+    net = np.asarray(sample["shell_thermal_torque_Nm"])
+    groups = {"co": np.zeros_like(net), "counter": np.zeros_like(net), "net": net}
+    for beam in solution["beam_components"]:
+        groups[beam["direction"]] += sample["beam_sources"][beam["id"]]["thermal_torque_Nm"]
+    return {key: np.r_[0, np.cumsum(torque)] for key, torque in groups.items()}
+
+
+PARRA_COEFFICIENT = 18_000.0  # m/s · MA / keV, fit for hollow profiles
+
+
+def solve_parra_rotation(model, point):
+    """Extend the Parra core difference scaling locally with a zero edge reference."""
+    if any(beam.power_MW > 0 for beam in model.beams):
+        raise ValueError("Set both NBI powers to zero for Parra intrinsic rotation.")
+    if not point.feasible:
+        raise ValueError("Rotation requires a feasible operating point.")
+    if not hasattr(model, "equilibrium"):
+        raise ValueError("Select Analytical Miller or Calculated 2D for Parra intrinsic rotation.")
+    current_ma = abs(model.plasma.plasma_current) / 1e6
+    if not np.isfinite(current_ma) or current_ma <= 0:
+        raise ValueError("Parra intrinsic rotation requires a nonzero plasma current.")
+    edges = model.trace.edges**2
+    psi = np.r_[0.0, (edges[1:] + edges[:-1]) / 2, 1.0]
+    rho = model.volume_radius(np.sqrt(psi))
+    if len(point.Ti_profile_keV):
+        ti = np.interp(rho, point.rho_profile, point.Ti_profile_keV)
+    else:
+        ti = np.full_like(psi, point.Ti_keV)
+    # Hollow branch: hotter core rotates counter-current relative to the edge.
+    velocity = -PARRA_COEFFICIENT * (ti - ti[-1]) / current_ma
+    mean_radius = theta_averaged_velocity(model.equilibrium, psi[:-1], np.ones(len(psi) - 1))
+    return {
+        "psi_n_centres": psi[:-1].tolist(),
+        "samples": [{
+            "omega_rad_s": (velocity[:-1] / mean_radius).tolist(),
+            "edge_omega_rad_s": 0.0,
+            "ion_temperature_keV": ti.tolist(),
+        }],
+    }

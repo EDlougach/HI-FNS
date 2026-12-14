@@ -15,7 +15,8 @@ import hi_fns_app
 from benchmarks.preset_scan import desktop_model
 from hi_fns_app import HIJassApp, Result
 from operating_point_model import operating_point_model
-from operating_point_rotation import NativeRotationSettings, project_velocity, solve_operating_point_rotation
+from operating_point_rotation import (NativeRotationSettings, project_velocity,
+                                      solve_operating_point_rotation, solve_parra_rotation, theta_averaged_velocity)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,6 +31,13 @@ def ponte_model(powers=(1.5, 1.0)):
 
 
 class OperatingPointRotationAcceptance(unittest.TestCase):
+    def test_geometric_theta_average_of_circular_surfaces(self):
+        from beamplasma import MillerBoundary, MillerEquilibrium
+
+        equilibrium = MillerEquilibrium(MillerBoundary(1.0, 0.4, 1.0, 0.0), 1e6, 1.0)
+        velocity = theta_averaged_velocity(equilibrium, [0.0, 0.25, 1.0], [20.0, -15.0, 5.0])
+        np.testing.assert_allclose(velocity, [20.0, -15.0, 5.0], atol=1e-10)
+
     def test_signed_beam_torque_and_projection_on_resolved_equilibria(self):
         for provider in ("analytical_miller", "calculated_2d"):
             with self.subTest(provider=provider):
@@ -56,6 +64,26 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
         row = solve_operating_point_rotation(model, point, settings)["samples"][0]
         self.assertEqual(row["total_thermal_torque_Nm"], 0)
         np.testing.assert_allclose(row["omega_rad_s"], settings.edge_omega_rad_s, atol=1e-9)
+
+    def test_parra_intrinsic_on_both_equilibria(self):
+        for provider in ("analytical_miller", "calculated_2d"):
+            with self.subTest(equilibrium=provider):
+                base = ponte_model((0, 0))
+                model = operating_point_model(base, provider)
+                point = model.operating_point()
+                solution = solve_parra_rotation(model, point)
+                row = solution["samples"][0]
+                psi = [*solution["psi_n_centres"], 1.0]
+                omega = [*row["omega_rad_s"], row["edge_omega_rad_s"]]
+                velocity = theta_averaged_velocity(model.equilibrium, psi, omega)
+                ti = np.asarray(row["ion_temperature_keV"])
+                np.testing.assert_allclose(velocity, -18_000 * (ti - ti[-1]) /
+                                           (base.plasma.plasma_current / 1e6))
+                self.assertLess(velocity[0], 0)
+                self.assertEqual(velocity[-1], 0)
+        model.beams[0].power_MW = 1
+        with self.assertRaisesRegex(ValueError, "both NBI powers"):
+            solve_parra_rotation(model, point)
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
     def test_desktop_run_and_native_config_round_trip(self):
@@ -90,12 +118,42 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 self.assertEqual(app.equilibrium_var.get(), "Analytical Miller")
                 validator.validate(app._config_document())
                 self.assertIsNotNone(app.last_result.rotation_profile, app.last_result.rotation_error)
-                self.assertEqual(len(app.rotation_fig.axes), 3)
+                self.assertEqual(len(app.rotation_fig.axes), 4)
+                radial = app.rotation_fig.axes[1].lines[0]
+                scientific = app._scientific_result(app.last_result)
+                self.assertEqual(scientific.models["rotation"], "native_1d")
+                quantity = scientific.quantities["rotation.profile.theta_averaged_toroidal_velocity"]
+                np.testing.assert_allclose(radial.get_ydata(), quantity.values)
+                self.assertGreater(np.max(np.abs(quantity.values)), 0)
+                self.assertIn("diffusivity = 1.6", app.assump_box.get("1.0", "end"))
+                references = app._active_reference_keys(app.last_result.model, native_rotation=True)
+                self.assertIn("rotation_native", references["Native 1D toroidal rotation"])
                 app.rotation_plot_selector.set("R–Z map")
                 app._render_rotation(app.last_result)
                 app.rotation_canvas.draw()
-                self.assertEqual(len(app.rotation_fig.axes), 2)
-                self.assertIn("Toroidal velocity", app.rotation_fig.axes[1].get_ylabel())
+                self.assertEqual(len(app.rotation_fig.axes), 4)
+                velocity_ax, torque_ax = app.rotation_fig.axes[:2]
+                self.assertEqual(velocity_ax.get_title(), "Toroidal velocity")
+                self.assertEqual(torque_ax.get_title(), "Enclosed net beam torque")
+                torque = torque_ax.collections[0].get_array()
+                velocity = velocity_ax.collections[0].get_array()
+                np.testing.assert_array_equal(np.ma.getmaskarray(torque), np.ma.getmaskarray(velocity))
+                solution = app.last_result.rotation_profile
+                r, z, _ = app.last_result.poloidal_flux_grid
+                psi = app.last_result.model.equilibrium.rho(r[None, :], z[:, None])**2
+                enclosed = np.r_[0, np.cumsum(solution["samples"][0]["shell_thermal_torque_Nm"])]
+                np.testing.assert_allclose(torque.compressed(),
+                                           np.interp(psi[np.isfinite(psi)], solution["psi_n_edges"], enclosed))
+                self.assertEqual(len([line for line in torque_ax.lines if line.get_gid() == "psi-contour"]), 4)
+                equilibrium = app.last_result.model.equilibrium
+                lines = app.rotation_fig.axes[0].lines
+                contours = [line for line in lines if line.get_gid() == "psi-contour"]
+                self.assertEqual(len(contours), 4)
+                for level, line in zip((0.2, 0.4, 0.6, 0.8), contours):
+                    self.assertEqual((line.get_color(), line.get_linestyle()), ("black", "--"))
+                    np.testing.assert_allclose(line.get_xydata(), np.asarray(equilibrium.surface(np.sqrt(level))).T)
+                axis = next(line for line in lines if line.get_gid() == "magnetic-axis")
+                np.testing.assert_allclose(axis.get_xydata()[0], equilibrium.axis)
             finally:
                 app.destroy()
 

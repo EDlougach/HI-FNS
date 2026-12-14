@@ -7,6 +7,7 @@ from types import MappingProxyType
 import numpy as np
 
 from hotjass import __version__, physics
+from operating_point_rotation import cumulative_torque, theta_averaged_velocity
 from scientific_results import (BeamComponent, Beamline, Coordinate, Grid, IntegrationMeasure,
                                 NumericalMetadata, Quantity, ScanResult, ScientificResult)
 
@@ -825,8 +826,52 @@ def _unavailable(data):
         data.add(id_, units, None, "hotjass v0.9.0", provenance="unavailable", dimensions=dims, reason=reason)
 
 
+def _rotation_results(data, model, settings, solution, error, *, parra):
+    source = "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
+    if settings is not None:
+        for key, unit, value in (
+            ("momentum_diffusivity", "m^2 s^-1", settings.diffusivity_m2_s),
+            ("momentum_pinch", "m s^-1", settings.pinch_m_s),
+            ("edge_angular_velocity", "rad s^-1", settings.edge_omega_rad_s),
+        ):
+            data.add(f"rotation.{key}", unit, value, "Native 1D input")
+    if solution is None:
+        key, unit = ("velocity", "m s^-1") if parra else ("torque", "N m")
+        data.add(f"rotation.{key}", unit, None, source, reason=error)
+        return
+    sample = solution["samples"][0]
+    data.add("rotation.torque", "N m", 0.0 if parra else sample["total_thermal_torque_Nm"], source, reference_frame=IP_FRAME)
+    psi = np.asarray(solution["psi_n_centres"])
+    omega = np.asarray(sample["omega_rad_s"])
+    profile_psi = np.r_[psi, 1]
+    profile_omega = np.r_[omega, sample["edge_omega_rad_s"]]
+    shear_psi = (psi[1:] + psi[:-1]) / 2
+    for name, coords, definition in (
+        ("rotation_psi_n", profile_psi, "Normalized poloidal flux at rotation profile samples"),
+        ("rotation_shear_psi_n", shear_psi, "Normalized poloidal flux midway between shell centres"),
+    ):
+        data.grids[name] = _axis(name, coords, "1", definition, source=source)
+    data.add("rotation.profile.angular_velocity", "rad s^-1", profile_omega, source,
+             grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME)
+    data.derived("rotation.profile.theta_averaged_toroidal_velocity", "m s^-1",
+                 theta_averaged_velocity(model.equilibrium, profile_psi, profile_omega), source,
+                 grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME,
+                 normalization="Uniform geometric poloidal angle about the magnetic axis")
+    data.derived("rotation.profile.omega_gradient", "rad s^-1", np.diff(omega) / np.diff(psi), source,
+                 grid_ids=("rotation_shear_psi_n",))
+    if parra:
+        data.derived("rotation.velocity_axis", "m s^-1", float(model.equilibrium.axis[0] * omega[0]),
+                     source, reference_frame=IP_FRAME)
+        return
+    data.grids["rotation_psi_n_edges"] = _axis("rotation_psi_n_edges", solution["psi_n_edges"], "1",
+                                               "Normalized poloidal flux at rotation shell faces", source=source)
+    for direction, values in cumulative_torque(solution).items():
+        data.derived(f"rotation.profile.cumulative_torque_{direction}", "N m", values, source,
+                     grid_ids=("rotation_psi_n_edges",), reference_frame=IP_FRAME)
+
+
 def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None, provenance=None,
-                 prescribed_thermal=False):
+                 prescribed_thermal=False, rotation_settings=None, rotation_profile=None, rotation_error="", parra_rotation=False):
     """Adapt a solved HotJassModel snapshot and OperatingPoint.
 
     Supply CurrentDrive and a scalar scan only if already evaluated for the
@@ -881,6 +926,9 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         "pf_total_w": thermal_flag, "neutron_rate_thermal_s": thermal_flag, "neutron_rate_s": thermal_flag,
     }
     _operating_point(data, op, cfg, delayed, fields)
+    if rotation_settings is not None or parra_rotation:
+        data.quantities.pop("rotation.velocity", None)
+        _rotation_results(data, model, rotation_settings, rotation_profile, rotation_error, parra=parra_rotation)
     _profiles(data, op, cfg, delayed, thermal_flag)
     _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces,
                         prescribed=prescribed_thermal)
@@ -898,6 +946,7 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         infeasible_reason=op.infeasible_reason, applicability=thermal_flag[0], applicability_reason=thermal_flag[1],
         effective_inputs=_freeze({
             "plasma": asdict(model.plasma), "tokamak": asdict(cfg), "operating_density_m3": op.ne0_m3,
+            **({"native_rotation": asdict(rotation_settings)} if rotation_settings is not None else {}),
             "beamlines": [asdict(beam) for beam in model.beams],
             "beam_components": [asdict(beam) for _, beam in components],
         }),
@@ -911,7 +960,9 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "stopping_by_component": {part.id: beam.shine_through_model for part, (_, beam) in zip(parts, components)},
             "prompt_orbit": cfg.orbit_model if cfg.enable_orbit_loss else "off",
             "orbit_loss_deposition": cfg.orbit_loss_deposition, "delayed_orbit": "pitch_scattering" if delayed else "off",
-            "charge_exchange": cfg.cx_model, "rotation": cfg.rotation_model,
+            "charge_exchange": cfg.cx_model,
+            "rotation": ("parra_intrinsic" if parra_rotation else
+                         "native_1d" if rotation_settings is not None else cfg.rotation_model),
             "alpha_feedback": cfg.enable_alpha_heating, "electron_ion_exchange": cfg.enable_equipartition,
             "beam_beam_fusion": cfg.enable_beam_beam, "fusion_cm_energy_correction": cfg.cm_energy_correction,
             "fast_ion": "local_slowing_down",
