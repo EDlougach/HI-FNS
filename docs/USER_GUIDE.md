@@ -26,7 +26,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
 | **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
-| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi** (m/s, positive co-current), **Momentum balance** (0D with a positive momentum confinement ratio), or **Native 1D**. Set positive momentum diffusivity, signed momentum pinch (negative is inward), and edge angular rotation for Native 1D. |
+| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi**, **Momentum balance**, **Native 1D**, **Parra intrinsic**, or **Native 1D + Parra**. Both Native 1D modes take positive momentum diffusivity, signed momentum pinch (negative is inward), and an edge angular rotation. |
 | **Fusion** | **Centre-of-mass beam cross-sections** in **Models** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
 | **Aux heating (ECRH / ICRH)** | Powers are in MW. ECRH assigns the remainder of its electron fraction to ions. For active ICRH, the two fractions must sum to one within 0.0001. **e-i equipartition** and **alpha self-heating** are in **Models**. |
 
@@ -48,7 +48,7 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 | Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions, plus radial thermal and beam-target fusion power density. **Neutron source and first wall** shows the neutron source density map, wall loading, and poloidal profiles of normal current and scalar flux. |
 | Operating point | **Power** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
-| Operating point | **Assumptions** | Effective settings and normalizations, feasibility details, and applicability warnings. |
+| Operating point | **Assumptions** | Effective settings and normalizations, feasibility details, applicability warnings, and links for the rotation model used in the last calculation. |
 | Operating point | **References** | Citations for the solved models and preset where available. |
 | Scan | **Scan** | Selected quantities against central density over the entered interval. |
 | Scan | **Summary** | Multi-panel density sweep and solved inputs. Export with **Summary PNG** or **Summary PDF**. |
@@ -61,9 +61,13 @@ For **Native 1D**, click **Run**. If **Models** is set to **Reduced 0.5D**, Run 
 
 The native calculation assigns the angular momentum of confined beam births locally. It omits return-current torque, delayed losses and post-birth orbit redistribution. Native 1D runs after the operating-point solve with stationary-target reactivity.
 
-For **Parra intrinsic**, set both NBI powers to zero and supply auxiliary heating as needed for a feasible operating point. Use an ion-temperature profile with radial variation. Run uses Analytical Miller when the input equilibrium is Reduced 0.5D. The model applies the hollow-profile scaling locally to the solved ion temperature, with zero edge velocity and no pedestal correction. It uses −18 (km/s)·MA/keV multiplying the temperature difference divided by the plasma-current magnitude in the co-current-positive convention. This radial extension and the use of the LCFS as the reference are HI-FNS assumptions. The published fit covers core differences in selected hollow profiles. [Parra et al. (2012)](https://doi.org/10.1103/PhysRevLett.108.095001)
+For **Parra intrinsic**, set both NBI powers to zero and supply auxiliary heating as needed for a feasible operating point. Use an ion-temperature profile with radial variation. Run uses Analytical Miller when the input equilibrium is Reduced 0.5D. The model applies the hollow-profile scaling locally to the solved ion temperature, with zero edge velocity and no pedestal correction. It uses −18 (km/s)·MA/keV multiplying the temperature difference divided by the plasma-current magnitude in the co-current-positive convention. This radial extension and the use of the LCFS as the reference are HI-FNS assumptions. The published fit covers core differences in selected hollow profiles. [Parra et al. (2012), open preprint](https://arxiv.org/abs/1108.6106)
 
 **Native 1D + Parra** adds the zero-edge intrinsic estimate to the Native 1D response on the same solved thermal and equilibrium background. The prescribed edge rotation applies once to the combined result. The radial velocity plot and Results show the two contributions and the total. The R–Z velocity map shows the total, and the torque map shows only enclosed NBI torque. This superposition keeps transport coefficients and the thermal background fixed and does not model feedback from the combined flow. With NBI and edge velocity set to zero, it recovers the Parra profile up to radial sampling.
+
+**Manual v_phi** uses the prescribed bulk toroidal velocity in m/s. **Momentum balance** computes a bulk velocity and net NBI torque using a positive ratio of momentum confinement time to ion energy confinement time. Both models show their scalar results in **Rotation** and **Results → Scalars → Rotation**. Positive velocity is co-current.
+
+The **Assumptions** buttons and the **References** entries follow the last calculated rotation model. Native 1D and Parra each link to their own source, and the combined model shows both. To arrange external verification, share the [Stage 6 benchmark handoff](rotation/TGYRO.md#files-to-request-from-run-teams).
 
 ## Save inputs and results
 

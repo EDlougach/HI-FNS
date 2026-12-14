@@ -145,7 +145,7 @@ def _scholar(query: str) -> str:
 # key -> (citation, url).  Grouped/filtered by active model in _render_references.
 REFERENCES = {
     "rotation_parra": ("Parra et al., Phys. Rev. Lett. 108 (2012) 095001 · hollow intrinsic rotation scaling",
-                       "https://doi.org/10.1103/PhysRevLett.108.095001"),
+                       "https://arxiv.org/abs/1108.6106"),
     "rotation_native": ("HI-FNS Native 1D rotation solver and numerical verification",
                         (Path(__file__).resolve().parent / "docs/rotation/README.md").as_uri()),
     "rotation_desktop": ("HI-FNS operating-point rotation models and source assumptions",
@@ -1480,8 +1480,28 @@ class HIJassApp(ctk.CTk):
             self.dash_values[key] = value
 
     def _build_assumptions(self, parent):
+        self.assump_rotation_links = ctk.CTkFrame(parent, fg_color="transparent")
         self.assump_box = ctk.CTkTextbox(parent, wrap="word", font=ctk.CTkFont(family="monospace", size=12))
         self.assump_box.pack(fill="both", expand=True, padx=6, pady=6)
+
+    def _render_assumption_rotation_links(self, result):
+        frame = self.assump_rotation_links
+        for child in frame.winfo_children():
+            child.destroy()
+        groups = self._rotation_reference_keys(
+            result.model, native_rotation=result.rotation_settings is not None,
+            parra_rotation=result.parra_rotation)
+        if not groups:
+            frame.pack_forget()
+            return
+
+        captions = {"rotation_desktop": "Rotation guide", "rotation_native": "Native 1D solver",
+                    "rotation_parra": "Parra paper", "wesson": "Wesson", "stix": "Stix"}
+        for key in dict.fromkeys(key for keys in groups.values() for key in keys):
+            url = REFERENCES[key][1]
+            ctk.CTkButton(frame, text=captions[key], width=95,
+                          command=lambda target=url: webbrowser.open(target)).pack(side="left", padx=(0, 6))
+        frame.pack(before=self.assump_box, anchor="w", padx=6, pady=(6, 0))
 
     def _build_scan(self, parent):
         parent.grid_columnconfigure(1, weight=1)
@@ -1946,6 +1966,7 @@ class HIJassApp(ctk.CTk):
                 self._tab_renderers[name](result)
         self.assump_box.delete("1.0", "end")
         self.assump_box.insert("end", self._assess(result))
+        self._render_assumption_rotation_links(result)
         if visible in ("Current", "Results") and visible in self._built_tabs:
             self._zoom_dirty_tabs.discard(visible)
             self._tab_renderers[visible](result)
@@ -3222,12 +3243,21 @@ class HIJassApp(ctk.CTk):
             groups["Charge-exchange loss"] = [
                 "janev_smith_1993", "swaczyna_2024", "freeman_jones_1974", "pppl1280_cx"]
 
+        groups.update(self._rotation_reference_keys(model, native_rotation=native_rotation,
+                                                    parra_rotation=parra_rotation))
+        return groups
+
+    @staticmethod
+    def _rotation_reference_keys(model, *, native_rotation=False, parra_rotation=False):
+        groups = {}
         if parra_rotation:
             groups["Parra intrinsic rotation"] = ["rotation_parra", "rotation_desktop"]
         if native_rotation:
             groups["Native 1D toroidal rotation"] = ["rotation_native", "rotation_desktop"]
-        elif plasma.rotation_model != "off":
-            groups["Bulk toroidal rotation"] = ["rotation_desktop", "wesson", "stix"]
+        elif model.plasma.rotation_model == "momentum_balance":
+            groups["0D momentum balance"] = ["rotation_desktop", "wesson", "stix"]
+        elif model.plasma.rotation_model == "manual":
+            groups["Manual toroidal velocity"] = ["rotation_desktop"]
         return groups
 
     def _render_references(self):

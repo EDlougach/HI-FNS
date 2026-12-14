@@ -10,6 +10,17 @@ python3 -m rotation_tgyro plan study.json tgyro-plan.json --scenario nominal
 
 The plan selects up to six points. It starts at the midpoint of the R5 common passing interval, or the scenario interval if there is no common interval. It includes the available interval limits, zero integrated torque, the strongest sampled shear and a point where an existing external profile disagrees with the scan. Duplicate points share the reasons. If there is no passing interval, the preferred point is a diagnostic scan midpoint. Each point includes the exact steady R1 case, with power, thermal torque and boundary ready for a matched external run.
 
+## Files to request from run teams
+
+Start with one matched pair at the preferred split. Send both teams the same Stage 6 plan point and agree on the steady window, equilibrium, ion composition, prescribed thermal profiles, signed **radial** beam torque, and physical outer surface and rotation there. Keep the point ID with both deliveries.
+
+| Team | Files and metadata |
+|---|---|
+| **TRANSP/MMM** | Full run `.CDF`, `TR.DAT`, and the MMM/PT_SOLVER settings. Keep `OMEGA`, `NE`, `TE`, `TI`, `DVOL`, `PINJnn` and the per-beam torque channels `TQTOTnn`, `TQCOLnn`, `TQJBnn`, `TQTHnn`. Include the predictive momentum setting history, prescribed outer rotation, steady time window, native flux mapping for rotation centres and torque shell faces, beam IDs, and separate torque and rotation signs. |
+| **TGYRO/TGLF + NEO** | Exact input `input.gacode` with `qmom`, `input.tgyro`, any TGLF/NEO overrides, and the final updated GACODE profile (`input.gacode.new` in this workflow). Include EXPRO `expro_vol` on the input grid, the main-ion column, torque and rotation signs, GACODE revision, actual solved radial range, and residual history with its final value and convergence tolerance. Preserve `polflux`, `qmom`, `w0`, `ne`, `te`, `ti` and `ni` in the final profile. |
+
+The original files and a README with these metadata are enough to build the HI-FNS maps and run-evidence JSON locally. [TRANSP/MMM mapping](REPLAY.md#transpmmm-map) · [NUBEAM CDF channels](NUBEAM.md#import-a-run)
+
 ## Build the common GACODE input
 
 Start with a genuine `input.gacode` from the same equilibrium, ion composition and thermal background. The outermost surface must be the same physical surface as the R1 outer boundary. Use the actual axis-relative `polflux` and provide the enclosed volumes computed by EXPRO on that same grid.
@@ -45,4 +56,4 @@ Supply the common-background [R4 MMM CDF and map](REPLAY.md) to check all three 
 
 ## Verification and availability
 
-`python3 -m unittest benchmarks.rotation_r6_acceptance` tests candidate selection, signed torque closure, native GACODE file exchange, rejection of mismatched runs, and a synthetic three-model decision. The file reader was also exercised against GACODE's 51-point `treg01` example. The synthetic comparisons verify the interface and decision logic. A physical HI-FNS three-model check requires matched predictive TRANSP/MMM and converged TGYRO/TGLF + NEO runs. [GACODE source and example](https://github.com/gafusion/gacode/tree/3d6931b0c2c7e6e92f848e31f482fdbc6fa4925e/tgyro/tools/input/treg01)
+`python3 -m unittest benchmarks.rotation_r6_acceptance` tests candidate selection, signed torque closure, native GACODE file exchange, rejection of mismatched runs, and a synthetic three-model decision. The file reader was also exercised against GACODE's `treg01/input.gacode`, which lists shot 128913 and `nexp = 51` radial grid points. That check reads the upstream input file. The convergence and three-model decisions are exercised separately with controlled software fixtures. The synthetic comparisons verify the interface and decision logic. A physical HI-FNS three-model check requires matched predictive TRANSP/MMM and converged TGYRO/TGLF + NEO runs. [GACODE source and example](https://github.com/gafusion/gacode/tree/3d6931b0c2c7e6e92f848e31f482fdbc6fa4925e/tgyro/tools/input/treg01)
