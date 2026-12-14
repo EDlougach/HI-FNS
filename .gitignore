@@ -38,6 +38,7 @@ docs/rotation/*
 !docs/rotation/FULL_ORBIT.md
 !docs/rotation/REPLAY.md
 !docs/rotation/SCAN.md
+!docs/rotation/TGYRO.md
 !docs/rotation/rotation-case-v1.schema.json
 
 # LaTeX build artifacts

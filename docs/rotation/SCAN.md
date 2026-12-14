@@ -53,6 +53,8 @@ Set `reference_files` in the study to an array of the resulting JSON paths. Each
 
 For an R3 full-orbit source or another reference, supply the same `hi-fns-rotation-scan-reference` v1 result format with `kind` set to `full_orbit` or `other`. Provide `id`, `scenario_id`, `source`, `beam_configuration_id`, `total_power_MW`, `counter_fraction`, `psi_n` and signed `omega_rad_s`. An R3 `substituted_mean_case` can be solved with R1 to obtain that rotation profile. [R3 comparison](FULL_ORBIT.md) · [TRANSP predictive transport settings](https://transp.pppl.gov/modules/ptsolver.html) · [TRANSP output dictionary](https://transp.pppl.gov/nml/transp_output.html)
 
+For a third transport closure, use the [R6 TGYRO comparison](TGYRO.md). Its comparison JSON can be listed directly in `reference_files`.
+
 ## Verification
 
 `python3 -m unittest benchmarks.rotation_r5_acceptance` checks the endpoint method against direct solves, target crossings between samples, exact net-torque cancellation, uncertainty intersection and an external target disagreement. The synthetic study is created by `benchmarks.rotation_r5_acceptance.synthetic_study`. Matched high-power coupled TRANSP runs are still needed to test where feedback changes the physical HI-FNS power split.

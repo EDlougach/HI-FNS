@@ -107,9 +107,8 @@ def _powers(total, fraction, co, counter):
     return {co: total * (1.0 - fraction), counter: total * fraction}
 
 
-def _response(case, cache, powers, scenario):
+def case_at_powers(case, cache, powers, scenario):
     from rotation_torque_cache import scale_case
-    from rotation_transport import solve_rotation
 
     response = scale_case(cache, case, power_overrides=powers)
     scales = {}
@@ -124,6 +123,13 @@ def _response(case, cache, powers, scenario):
         scales[key] = scale
     edge = _number(scenario.get("edge_omega_rad_s", response["samples"][0]["edge_omega_rad_s"]), "Edge rotation")
     response["samples"][0]["edge_omega_rad_s"] = edge
+    return response, scales
+
+
+def _response(case, cache, powers, scenario):
+    from rotation_transport import solve_rotation
+
+    response, scales = case_at_powers(case, cache, powers, scenario)
     solved = solve_rotation(response)
     row = solved["samples"][0]
     by_beam = {
@@ -136,7 +142,7 @@ def _response(case, cache, powers, scenario):
         "omega": np.asarray(row["omega_rad_s"]),
         "cumulative": np.r_[0.0, np.cumsum(row["shell_thermal_torque_Nm"])],
         "beamline_torque_Nm": by_beam,
-        "edge_omega_rad_s": edge,
+        "edge_omega_rad_s": row["edge_omega_rad_s"],
         **scales,
     }
 
@@ -149,11 +155,13 @@ def load_reference(path):
     from rotation_case import read_case
 
     record = read_case(path)
+    if isinstance(record, dict) and record.get("format") == "hi-fns-tgyro-comparison":
+        record = record.get("scan_reference")
     _fields(record, ("format", "schema_version", "id", "scenario_id", "source", "kind", "total_power_MW",
                      "counter_fraction", "psi_n", "omega_rad_s", "beam_configuration_id"))
     if (record["format"] != "hi-fns-rotation-scan-reference" or type(record["schema_version"]) is not int
             or record["schema_version"] != 1
-            or record["kind"] not in ("coupled_mmm", "prescribed_mmm", "full_orbit", "other")):
+            or record["kind"] not in ("coupled_mmm", "prescribed_mmm", "full_orbit", "tgyro_tglf_neo", "other")):
         raise ValueError("Expected a v1 rotation scan reference and a recognized comparison kind.")
     for key in ("id", "scenario_id", "source", "beam_configuration_id"):
         _name(record[key], key)
@@ -327,6 +335,19 @@ def run_scan(study, *, base_dir):
     }
 
 
+def scan_input_paths(study, base):
+    """Resolve the case, cache and reference files named by a study."""
+    if not isinstance(study, dict):
+        return set()
+    scenarios = study.get("scenarios")
+    references = study.get("reference_files")
+    source_paths = [path for spec in scenarios if isinstance(spec, dict)
+                    for path in (spec.get("case"), spec.get("cache"))] if isinstance(scenarios, list) else []
+    if isinstance(references, list):
+        source_paths.extend(references)
+    return {(base / path).resolve() for path in source_paths if isinstance(path, str)}
+
+
 def main():
     from jsonschema.exceptions import ValidationError
 
@@ -350,17 +371,8 @@ def main():
     try:
         if args.command == "run":
             study = read_case(args.study)
-            if isinstance(study, dict):
-                # Prevent overwriting a case, cache or reference indirectly named by the study.
-                scenarios = study.get("scenarios")
-                references = study.get("reference_files")
-                source_paths = [path for spec in scenarios if isinstance(spec, dict)
-                                for path in (spec.get("case"), spec.get("cache"))] if isinstance(scenarios, list) else []
-                if isinstance(references, list):
-                    source_paths.extend(references)
-                if args.output.resolve() in {(args.study.parent / path).resolve()
-                                             for path in source_paths if isinstance(path, str)}:
-                    raise ValueError("Use a separate output file from the study's inputs.")
+            if args.output.resolve() in scan_input_paths(study, args.study.parent):
+                raise ValueError("Use a separate output file from the study's inputs.")
             result = run_scan(study, base_dir=args.study.parent)
         else:
             result = read_cdf_reference(args.cdf, read_case(args.mapping))
