@@ -16,7 +16,8 @@ from benchmarks.preset_scan import desktop_model
 from hi_fns_app import HIJassApp, Result
 from operating_point_model import operating_point_model
 from operating_point_rotation import (NativeRotationSettings, project_velocity,
-                                      solve_operating_point_rotation, solve_parra_rotation, theta_averaged_velocity)
+                                      solve_combined_rotation, solve_operating_point_rotation, solve_parra_rotation,
+                                      theta_averaged_velocity)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -84,6 +85,25 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
         model.beams[0].power_MW = 1
         with self.assertRaisesRegex(ValueError, "both NBI powers"):
             solve_parra_rotation(model, point)
+
+    def test_combined_rotation_preserves_beam_torque_and_counts_edge_once(self):
+        for powers, edge in (((1.5, 1.0), -200.0), ((0, 0), 0.0)):
+            with self.subTest(powers=powers):
+                model = operating_point_model(ponte_model(powers), "analytical_miller")
+                point = model.operating_point()
+                settings = NativeRotationSettings(edge_omega_rad_s=edge)
+                native = solve_operating_point_rotation(model, point, settings)["samples"][0]
+                result = solve_combined_rotation(model, point, settings)
+                row = result["samples"][0]
+                np.testing.assert_allclose(row["shell_thermal_torque_Nm"], native["shell_thermal_torque_Nm"])
+                np.testing.assert_allclose(row["beam_response_omega_rad_s"], [*native["omega_rad_s"], edge])
+                np.testing.assert_allclose([*row["omega_rad_s"], row["edge_omega_rad_s"]],
+                                           np.add(row["beam_response_omega_rad_s"], row["intrinsic_omega_rad_s"]))
+                self.assertEqual(row["edge_omega_rad_s"], edge)
+                self.assertLess(row["intrinsic_omega_rad_s"][0], 0)
+                if not any(powers):
+                    intrinsic = solve_parra_rotation(model, point)
+                    np.testing.assert_allclose(row["omega_rad_s"], intrinsic["samples"][0]["omega_rad_s"][1:])
 
     @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
     def test_desktop_run_and_native_config_round_trip(self):

@@ -192,24 +192,47 @@ def solve_parra_rotation(model, point):
         raise ValueError("Rotation requires a feasible operating point.")
     if not hasattr(model, "equilibrium"):
         raise ValueError("Select Analytical Miller or Calculated 2D for Parra intrinsic rotation.")
+    edges = model.trace.edges**2
+    psi = np.r_[0.0, (edges[1:] + edges[:-1]) / 2, 1.0]
+    omega, ti = _parra_profile(model, point, psi)
+    return {
+        "psi_n_centres": psi[:-1].tolist(),
+        "samples": [{
+            "omega_rad_s": omega[:-1].tolist(),
+            "edge_omega_rad_s": 0.0,
+            "ion_temperature_keV": ti.tolist(),
+        }],
+    }
+
+
+def _parra_profile(model, point, psi):
     current_ma = abs(model.plasma.plasma_current) / 1e6
     if not np.isfinite(current_ma) or current_ma <= 0:
         raise ValueError("Parra intrinsic rotation requires a nonzero plasma current.")
-    edges = model.trace.edges**2
-    psi = np.r_[0.0, (edges[1:] + edges[:-1]) / 2, 1.0]
     rho = model.volume_radius(np.sqrt(psi))
     if len(point.Ti_profile_keV):
         ti = np.interp(rho, point.rho_profile, point.Ti_profile_keV)
     else:
         ti = np.full_like(psi, point.Ti_keV)
-    # Hollow branch: hotter core rotates counter-current relative to the edge.
+    # Hollow branch in the positive co-current convention.
     velocity = -PARRA_COEFFICIENT * (ti - ti[-1]) / current_ma
-    mean_radius = theta_averaged_velocity(model.equilibrium, psi[:-1], np.ones(len(psi) - 1))
-    return {
-        "psi_n_centres": psi[:-1].tolist(),
-        "samples": [{
-            "omega_rad_s": (velocity[:-1] / mean_radius).tolist(),
-            "edge_omega_rad_s": 0.0,
-            "ion_temperature_keV": ti.tolist(),
-        }],
-    }
+    mean_radius = theta_averaged_velocity(model.equilibrium, psi, np.ones_like(psi))
+    return velocity / mean_radius, ti
+
+
+def solve_combined_rotation(model, point, settings):
+    """Superpose the zero-edge intrinsic offset and the Native 1D response."""
+    solution = solve_operating_point_rotation(model, point, settings)
+    psi = np.r_[solution["psi_n_centres"], 1.0]
+    intrinsic, _ = _parra_profile(model, point, psi)
+    sample = solution["samples"][0]
+    beam = np.r_[sample["omega_rad_s"], sample["edge_omega_rad_s"]]
+    sample["omega_rad_s"] = (beam[:-1] + intrinsic[:-1]).tolist()
+    for key in ("shell_angular_momentum_kg_m2_s", "total_angular_momentum_kg_m2_s",
+                "outward_face_momentum_flux_Nm"):
+        sample[f"beam_response_{key}"] = sample.pop(key)
+    solution["beam_response_steady_shell_budget_residual_Nm"] = solution.pop("steady_shell_budget_residual_Nm")
+    sample["beam_response_omega_rad_s"] = beam.tolist()
+    sample["intrinsic_omega_rad_s"] = intrinsic.tolist()
+    solution["provenance"]["rotation_model"] = "Native 1D with a Parra intrinsic offset on the same background"
+    return solution

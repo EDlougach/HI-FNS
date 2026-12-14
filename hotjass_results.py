@@ -827,7 +827,9 @@ def _unavailable(data):
 
 
 def _rotation_results(data, model, settings, solution, error, *, parra):
-    source = "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
+    combined = parra and settings is not None
+    parra = parra and not combined
+    source = "Native 1D + Parra fixed-background superposition" if combined else "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
     if settings is not None:
         for key, unit, value in (
             ("momentum_diffusivity", "m^2 s^-1", settings.diffusivity_m2_s),
@@ -859,6 +861,13 @@ def _rotation_results(data, model, settings, solution, error, *, parra):
                  normalization="Uniform geometric poloidal angle about the magnetic axis")
     data.derived("rotation.profile.omega_gradient", "rad s^-1", np.diff(omega) / np.diff(psi), source,
                  grid_ids=("rotation_shear_psi_n",))
+    if combined:
+        mean_radius = theta_averaged_velocity(model.equilibrium, profile_psi, np.ones_like(profile_psi))
+        for name in ("beam_response", "intrinsic"):
+            data.derived(f"rotation.profile.{name}_toroidal_velocity", "m s^-1",
+                         mean_radius * sample[f"{name}_omega_rad_s"], source,
+                         grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME,
+                         normalization="Uniform geometric poloidal angle about the magnetic axis")
     if parra:
         data.derived("rotation.velocity_axis", "m s^-1", float(model.equilibrium.axis[0] * omega[0]),
                      source, reference_frame=IP_FRAME)
@@ -961,7 +970,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "prompt_orbit": cfg.orbit_model if cfg.enable_orbit_loss else "off",
             "orbit_loss_deposition": cfg.orbit_loss_deposition, "delayed_orbit": "pitch_scattering" if delayed else "off",
             "charge_exchange": cfg.cx_model,
-            "rotation": ("parra_intrinsic" if parra_rotation else
+            "rotation": ("native_1d_parra" if parra_rotation and rotation_settings is not None else
+                         "parra_intrinsic" if parra_rotation else
                          "native_1d" if rotation_settings is not None else cfg.rotation_model),
             "alpha_feedback": cfg.enable_alpha_heating, "electron_ion_exchange": cfg.enable_equipartition,
             "beam_beam_fusion": cfg.enable_beam_beam, "fusion_cm_energy_correction": cfg.cm_energy_correction,

@@ -590,7 +590,8 @@
             "manual",
             "momentum_balance",
             "native_1d",
-            "parra_intrinsic"
+            "parra_intrinsic",
+            "native_1d_parra"
           ]
         },
         "profile_averaging": {

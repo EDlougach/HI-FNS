@@ -37,7 +37,7 @@ from PIL import Image
 
 from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
-from operating_point_rotation import (NativeRotationSettings, cumulative_torque, project_velocity,
+from operating_point_rotation import (NativeRotationSettings, cumulative_torque, project_velocity, solve_combined_rotation,
                                       solve_operating_point_rotation, solve_parra_rotation, theta_averaged_velocity)
 from ion_track_view import IonTrackView
 from beam_feedback import fit_request, solve_feedback_model
@@ -109,6 +109,7 @@ ROTATION_MODELS = {
     "Momentum balance": "momentum_balance",
     "Native 1D": "native_1d",
     "Parra intrinsic": "parra_intrinsic",
+    "Native 1D + Parra": "native_1d_parra",
 }
 ROTATION_DEFAULTS = NativeRotationSettings()
 ROTATION_FIELDS = (
@@ -1025,10 +1026,12 @@ class HIJassApp(ctk.CTk):
         dim("models.manual_v_phi_m_s", rotation == "manual")
         dim("models.tau_phi_over_tauEi", rotation == "momentum_balance")
         for _, field, _ in ROTATION_FIELDS:
-            dim(f"rotation.{field}", rotation == "native_1d")
+            dim(f"rotation.{field}", rotation in ("native_1d", "native_1d_parra"))
         self.rotation_input_note.configure(text=(
             "Native 1D uses a resolved equilibrium. Run selects Analytical Miller if Models is set to Reduced 0.5D. Negative pinch is inward."
             if rotation == "native_1d" else
+            "Adds a zero-edge Parra offset to Native 1D. Run uses a resolved equilibrium."
+            if rotation == "native_1d_parra" else
             "Set both NBI powers to zero. Run uses a resolved equilibrium and a zero edge velocity."
             if rotation == "parra_intrinsic" else "Positive velocity is co-current."
             if rotation == "manual" else "Global rotation estimate." if rotation == "momentum_balance" else ""
@@ -1344,8 +1347,10 @@ class HIJassApp(ctk.CTk):
         self.rotation_fig.clear()
         solution = result.rotation_profile if result is not None else None
         self.rotation_plot_selector.configure(state="normal" if solution is not None else "disabled")
-        parra = result is not None and result.parra_rotation
-        label = "Parra intrinsic" if parra else "Native 1D"
+        has_parra = result is not None and result.parra_rotation
+        parra = has_parra and result.rotation_settings is None
+        combined = has_parra and not parra
+        label = "Native 1D + Parra" if combined else "Parra intrinsic" if parra else "Native 1D"
         if solution is None:
             message = "Run the operating point to evaluate rotation."
             if result is not None:
@@ -1366,7 +1371,8 @@ class HIJassApp(ctk.CTk):
             return
 
         self.rotation_readout.configure(text=(
-            "Parra intrinsic · Hollow-profile scaling with zero edge velocity · Positive velocity is co-current."
+            "Native 1D + Parra · Fixed-background superposition · Positive velocity is co-current."
+            if combined else "Parra intrinsic · Hollow-profile scaling with zero edge velocity · Positive velocity is co-current."
             if parra else "Native 1D · Local torque from confined beam births · Positive rotation is co-current. "
             "Return-current torque and orbit redistribution are outside this source model."
         ))
@@ -1399,8 +1405,15 @@ class HIJassApp(ctk.CTk):
             profile_psi = np.r_[psi, 1]
             profile_omega = np.r_[omega, row["edge_omega_rad_s"]]
             omega_ax.plot(profile_psi, profile_omega)
-            velocity_ax.plot(profile_psi, theta_averaged_velocity(result.model.equilibrium,
-                                                                  profile_psi, profile_omega))
+            mean_radius = theta_averaged_velocity(result.model.equilibrium, profile_psi,
+                                                  np.ones_like(profile_psi))
+            velocity_ax.plot(profile_psi, mean_radius * profile_omega, label="Total")
+            if combined:
+                velocity_ax.plot(profile_psi, mean_radius * row["beam_response_omega_rad_s"],
+                                 "--", label="Native 1D response")
+                velocity_ax.plot(profile_psi, mean_radius * row["intrinsic_omega_rad_s"],
+                                 ":", label="Parra intrinsic")
+                velocity_ax.legend(loc="best", fontsize=8)
             shear_ax.plot((psi[1:] + psi[:-1]) / 2, np.diff(omega) / np.diff(psi))
             if parra:
                 torque_ax.plot(profile_psi, row["ion_temperature_keV"])
@@ -1610,8 +1623,8 @@ class HIJassApp(ctk.CTk):
         plasma.alpha_heating = bool(self.alpha_var.get())
         plasma.cx_model = CX_MODELS[self.cx_model_var.get()]
         rotation_mode = ROTATION_MODELS[self.rotation_model_var.get()]
-        plasma.rotation_model = "off" if rotation_mode in ("native_1d", "parra_intrinsic") else rotation_mode
-        if rotation_mode == "native_1d":
+        plasma.rotation_model = "off" if rotation_mode in ("native_1d", "parra_intrinsic", "native_1d_parra") else rotation_mode
+        if rotation_mode in ("native_1d", "native_1d_parra"):
             for label, field, _ in ROTATION_FIELDS:
                 number(f"rotation.{field}", label, low=0.0 if field == "diffusivity_m2_s" else None,
                        strict_low=field == "diffusivity_m2_s")
@@ -1797,8 +1810,8 @@ class HIJassApp(ctk.CTk):
             return False
         rotation_settings = None
         rotation_mode = ROTATION_MODELS[self.rotation_model_var.get()]
-        parra_rotation = rotation_mode == "parra_intrinsic"
-        if rotation_mode == "native_1d":
+        parra_rotation = rotation_mode in ("parra_intrinsic", "native_1d_parra")
+        if rotation_mode in ("native_1d", "native_1d_parra"):
             rotation_settings = NativeRotationSettings(**{
                 field: float(self.entries[f"rotation.{field}"].get()) for _, field, _ in ROTATION_FIELDS})
         if (parra_rotation or rotation_settings is not None) and feedback_fit is None:
@@ -1838,7 +1851,9 @@ class HIJassApp(ctk.CTk):
             scan["P_lost_total"] = scan["P_lost"] + scan["P_delayed"]
             rotation_profile, rotation_error = None, ""
             try:
-                if parra_rotation:
+                if parra_rotation and rotation_settings is not None:
+                    rotation_profile = solve_combined_rotation(point_model, op, rotation_settings)
+                elif parra_rotation:
                     rotation_profile = solve_parra_rotation(point_model, op)
                 elif rotation_settings is not None:
                     rotation_profile = solve_operating_point_rotation(point_model, op, rotation_settings)
@@ -2097,7 +2112,8 @@ class HIJassApp(ctk.CTk):
 
         rotation_mode = getattr(plasma, "rotation_model", "off")
         if result.parra_rotation:
-            v_phi_label = "Parra intrinsic (see Rotation)" if result.rotation_profile else "N/A (see Rotation)"
+            name = "Native 1D + Parra" if result.rotation_settings is not None else "Parra intrinsic"
+            v_phi_label = f"{name} (see Rotation)" if result.rotation_profile else "N/A (see Rotation)"
         elif result.rotation_settings is not None:
             v_phi_label = "Native 1D (see Rotation)" if result.rotation_profile else "N/A (see Rotation)"
         elif rotation_mode == "off":
@@ -3208,7 +3224,7 @@ class HIJassApp(ctk.CTk):
 
         if parra_rotation:
             groups["Parra intrinsic rotation"] = ["rotation_parra", "rotation_desktop"]
-        elif native_rotation:
+        if native_rotation:
             groups["Native 1D toroidal rotation"] = ["rotation_native", "rotation_desktop"]
         elif plasma.rotation_model != "off":
             groups["Bulk toroidal rotation"] = ["rotation_desktop", "wesson", "stix"]
@@ -3746,7 +3762,9 @@ class HIJassApp(ctk.CTk):
             lines.append("  Escape probability (re-ionization before the wall) is shown but NOT applied: every")
             lines.append("  CX event is conservatively treated as a full loss, per the doc's default.")
         rot_mode = getattr(plasma, "rotation_model", "off")
-        if result.parra_rotation:
+        if result.parra_rotation and result.rotation_settings is not None:
+            lines.append("Native 1D + Parra: fixed-background addition of a zero-edge intrinsic offset.")
+        if result.parra_rotation and result.rotation_settings is None:
             lines.append("Toroidal rotation: Parra intrinsic, hollow branch, zero edge velocity.")
             lines.append("  The core scaling is applied locally to the solved ion temperature at zero NBI.")
             lines.append("  No pedestal correction is applied. The operating point uses stationary-target reactivity.")
@@ -4636,7 +4654,7 @@ class HIJassApp(ctk.CTk):
         for field, value in (native_rotation or dataclasses.asdict(ROTATION_DEFAULTS)).items():
             set_entry(f"rotation.{field}", value)
         if native_rotation is not None:
-            self.rotation_model_var.set("Native 1D")
+            self.rotation_model_var.set("Native 1D + Parra" if record.get("parra_rotation") is True else "Native 1D")
         elif record.get("parra_rotation") is True:
             self.rotation_model_var.set("Parra intrinsic")
         self.beam_beam_var.set(bool(plasma_dict.get("enable_beam_beam", False)))

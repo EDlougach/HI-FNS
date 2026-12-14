@@ -263,7 +263,7 @@ def export_hot_jass_config(source, *, labels, model, inactive_fallbacks=()):
     web = {"device_name": name, "taup_over_tauE": 2.0, "fast_ion_pressure": pressure}
     for key, (field, _) in SELECTORS.items():
         web[key] = labels[field]
-    if controls["rotation_model"] in ("native_1d", "parra_intrinsic"):
+    if controls["rotation_model"] in ("native_1d", "parra_intrinsic", "native_1d_parra"):
         web["rotation_model"] = "Off"
         notes.append(f"{labels['rotation_model']} rotation is supported in HI-FNS JSON. This HOT-JASS export uses Off.")
     for key, (field, _) in BOOLEANS.items():
