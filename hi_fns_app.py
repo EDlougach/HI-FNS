@@ -38,7 +38,8 @@ from PIL import Image
 from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
 from operating_point_rotation import (NativeRotationSettings, cumulative_torque, project_velocity, solve_combined_rotation,
-                                      solve_operating_point_rotation, solve_parra_rotation, theta_averaged_velocity)
+                                      solve_operating_point_rotation, solve_parra_rotation, theta_averaged_velocity,
+                                      toroidal_mach)
 from ion_track_view import IonTrackView
 from beam_feedback import fit_request, solve_feedback_model
 from beam_feedback_view import BeamFeedbackView
@@ -116,6 +117,8 @@ ROTATION_FIELDS = (
     ("Momentum diffusivity [m²/s]", "diffusivity_m2_s", ROTATION_DEFAULTS.diffusivity_m2_s),
     ("Momentum pinch [m/s]", "pinch_m_s", ROTATION_DEFAULTS.pinch_m_s),
     ("Edge rotation [rad/s]", "edge_omega_rad_s", ROTATION_DEFAULTS.edge_omega_rad_s),
+    ("Edge Eᵣ [V/m] (optional)", "edge_er_V_m", ""),
+    ("Poloidal velocity [m/s]", "poloidal_velocity_m_s", ROTATION_DEFAULTS.poloidal_velocity_m_s),
 )
 SHINE_LABEL_TO_MODEL = {
     "Riviere": "riviere", "Janev": "janev_suzuki", "Suzuki": "suzuki", "Manual": "manual",
@@ -635,7 +638,8 @@ class HIJassApp(ctk.CTk):
         for var in (self.shine_var_0, self.shine_var_1):
             var.trace_add("write", self._sync_stopping_selector)
         self._sync_stopping_selector()
-        for key in ("beam0.power_MW", "beam1.power_MW", "aux.p_ecrh_MW", "aux.p_icrh_MW"):
+        for key in ("beam0.power_MW", "beam1.power_MW", "aux.p_ecrh_MW", "aux.p_icrh_MW",
+                    "rotation.edge_er_V_m"):
             self.entries[key].cget("textvariable").trace_add("write", self._sync_inactive_inputs)
         self._sync_inactive_inputs()
 
@@ -895,7 +899,7 @@ class HIJassApp(ctk.CTk):
         ], start_row=2)
         self._add_entries(rotation.body, "rotation", ROTATION_FIELDS, start_row=4)
         self.rotation_input_note = ctk.CTkLabel(rotation.body, text="", anchor="w", justify="left", wraplength=296)
-        self.rotation_input_note.grid(row=7, column=0, columnspan=2, padx=8, sticky="w")
+        self.rotation_input_note.grid(row=9, column=0, columnspan=2, padx=8, sticky="w")
         row += 1
 
         aux = CollapsibleSection(rail, "Aux heating (ECRH / ICRH)", expanded=False)
@@ -1025,12 +1029,14 @@ class HIJassApp(ctk.CTk):
         rotation = ROTATION_MODELS.get(self.rotation_model_var.get())
         dim("models.manual_v_phi_m_s", rotation == "manual")
         dim("models.tau_phi_over_tauEi", rotation == "momentum_balance")
+        native = rotation in ("native_1d", "native_1d_parra")
+        use_er = bool(self.entries["rotation.edge_er_V_m"].get().strip())
         for _, field, _ in ROTATION_FIELDS:
-            dim(f"rotation.{field}", rotation in ("native_1d", "native_1d_parra"))
+            dim(f"rotation.{field}", native and (field != "edge_omega_rad_s" or not use_er))
         self.rotation_input_note.configure(text=(
-            "Native 1D uses a resolved equilibrium. Run selects Analytical Miller if Models is set to Reduced 0.5D. Negative pinch is inward."
+            "Native 1D uses a resolved equilibrium. Blank edge Eᵣ uses edge rotation. Negative pinch is inward."
             if rotation == "native_1d" else
-            "Adds a zero-edge Parra offset to Native 1D. Run uses a resolved equilibrium."
+            "Adds a zero-edge Parra offset to Native 1D. Blank edge Eᵣ uses edge rotation."
             if rotation == "native_1d_parra" else
             "Set both NBI powers to zero. Run uses a resolved equilibrium and a zero edge velocity."
             if rotation == "parra_intrinsic" else "Positive velocity is co-current."
@@ -1346,6 +1352,15 @@ class HIJassApp(ctk.CTk):
     def _render_rotation(self, result):
         self.rotation_fig.clear()
         solution = result.rotation_profile if result is not None else None
+        views = ["Radial profiles", "R–Z map"]
+        if solution is not None:
+            if result.rotation_settings is not None:
+                views.append("Radial electric field")
+            views.append("Mach number")
+        if list(self.rotation_plot_selector.cget("values")) != views:
+            self.rotation_plot_selector.configure(values=views)
+            if self.rotation_plot_mode.get() not in views:
+                self.rotation_plot_selector.set(views[0])
         self.rotation_plot_selector.configure(state="normal" if solution is not None else "disabled")
         has_parra = result is not None and result.parra_rotation
         parra = has_parra and result.rotation_settings is None
@@ -1364,6 +1379,9 @@ class HIJassApp(ctk.CTk):
                 else:
                     label = "Manual velocity" if model == "manual" else "0D momentum balance"
                     message = f"{label} · vφ = {float(result.op.v_phi_m_s):+.4g} m/s (positive co-current)"
+                    mach = toroidal_mach(result.model.plasma, result.op, result.op.v_phi_m_s)
+                    if np.isfinite(mach):
+                        message += f" · Toroidal Mach = {mach:+.4g}"
                     if model == "momentum_balance":
                         message += f" · Torque = {float(result.op.torque_total_Nm):+.4g} N·m"
             self.rotation_readout.configure(text=message)
@@ -1377,7 +1395,45 @@ class HIJassApp(ctk.CTk):
             "Return-current torque and orbit redistribution are outside this source model."
         ))
         row = solution["samples"][0]
-        if self.rotation_plot_mode.get() == "R–Z map":
+        if self.rotation_plot_mode.get() == "Mach number":
+            psi = np.r_[solution["psi_n_centres"], 1.0]
+            omega = np.r_[row["omega_rad_s"], row["edge_omega_rad_s"]]
+            model = result.model
+            velocity = theta_averaged_velocity(model.equilibrium, psi, omega)
+            mach = toroidal_mach(model.plasma, result.op, velocity, model.volume_radius(np.sqrt(psi)))
+            ax = self.rotation_fig.add_subplot(111)
+            ax.plot(psi, mach)
+            ax.axhline(0, color="0.6", linewidth=0.6)
+            ax.set(xlabel="Normalized poloidal flux", ylabel="Toroidal Mach number", xlim=(0, 1))
+            ax.grid(alpha=0.22)
+            finite = mach[np.isfinite(mach)]
+            peak = f" · Peak |Mφ| = {np.abs(finite).max():.4g}" if finite.size else ""
+            self.rotation_readout.configure(text=f"θ-averaged vφ / ion sound speed · Positive is co-current{peak}")
+        elif self.rotation_plot_mode.get() == "Radial electric field":
+            ax = self.rotation_fig.add_subplot(111)
+            field = solution.get("radial_electric_field")
+            if field is None:
+                ax.text(0.5, 0.5, solution.get("radial_electric_field_error", "Force balance unavailable"),
+                        transform=ax.transAxes, ha="center", wrap=True)
+                ax.set_axis_off()
+            else:
+                for key, title, style in (
+                    ("pressure_V_m", "Ion pressure gradient", "--"),
+                    ("toroidal_flow_V_m", "Toroidal flow", "-."),
+                    ("poloidal_flow_V_m", "Poloidal flow", ":"),
+                    ("total_V_m", "Total", "-"),
+                ):
+                    ax.plot(field["psi_n"], np.asarray(field[key]) / 1000, style, label=title)
+                ax.axhline(0, color="0.6", linewidth=0.6)
+                ax.set(xlabel="Normalized poloidal flux", ylabel="Eᵣ [kV/m]", xlim=(0, 1),
+                       title="Main-ion force balance at the outboard midplane")
+                ax.legend()
+                ax.grid(alpha=0.22)
+                self.rotation_readout.configure(text=(
+                    f"Outward Eᵣ is positive · Edge Ωφ = {row['edge_omega_rad_s']:+.4g} rad/s · "
+                    f"Beam torque power = {field['beam_torque_power_W']:+.4g} W"
+                ))
+        elif self.rotation_plot_mode.get() == "R–Z map":
             axes = self.rotation_fig.subplots(1, 1 if parra else 2, sharex=True, sharey=True, squeeze=False)[0]
             r, z, _ = result.poloidal_flux_grid
             equilibrium = result.model.equilibrium
@@ -1645,9 +1701,13 @@ class HIJassApp(ctk.CTk):
         rotation_mode = ROTATION_MODELS[self.rotation_model_var.get()]
         plasma.rotation_model = "off" if rotation_mode in ("native_1d", "parra_intrinsic", "native_1d_parra") else rotation_mode
         if rotation_mode in ("native_1d", "native_1d_parra"):
+            use_er = bool(self.entries["rotation.edge_er_V_m"].get().strip())
             for label, field, _ in ROTATION_FIELDS:
-                number(f"rotation.{field}", label, low=0.0 if field == "diffusivity_m2_s" else None,
-                       strict_low=field == "diffusivity_m2_s")
+                number(f"rotation.{field}", label,
+                       active=field != "edge_omega_rad_s" or not use_er,
+                       low=0.0 if field == "diffusivity_m2_s" else None,
+                       strict_low=field == "diffusivity_m2_s",
+                       blank=0.0 if field == "edge_er_V_m" else None)
         plasma.enable_beam_beam = bool(self.beam_beam_var.get())
         plasma.cm_energy_correction = bool(self.cm_energy_var.get())
         if plasma.enable_equipartition and ei_mode in ("neoclassical", "neoclassical_arbA"):
@@ -1832,8 +1892,16 @@ class HIJassApp(ctk.CTk):
         rotation_mode = ROTATION_MODELS[self.rotation_model_var.get()]
         parra_rotation = rotation_mode in ("parra_intrinsic", "native_1d_parra")
         if rotation_mode in ("native_1d", "native_1d_parra"):
-            rotation_settings = NativeRotationSettings(**{
-                field: float(self.entries[f"rotation.{field}"].get()) for _, field, _ in ROTATION_FIELDS})
+            values = {field: self.entries[f"rotation.{field}"].get().strip()
+                      for _, field, _ in ROTATION_FIELDS}
+            edge_er = values["edge_er_V_m"]
+            rotation_settings = NativeRotationSettings(
+                diffusivity_m2_s=float(values["diffusivity_m2_s"]),
+                pinch_m_s=float(values["pinch_m_s"]),
+                edge_omega_rad_s=0.0 if edge_er else float(values["edge_omega_rad_s"]),
+                edge_er_V_m=float(edge_er) if edge_er else None,
+                poloidal_velocity_m_s=float(values["poloidal_velocity_m_s"]),
+            )
         if (parra_rotation or rotation_settings is not None) and feedback_fit is None:
             if self.equilibrium_var.get() == DEFAULT_EQUILIBRIUM:
                 self.equilibrium_var.set("Analytical Miller")
@@ -3804,8 +3872,17 @@ class HIJassApp(ctk.CTk):
             settings = result.rotation_settings
             lines.append("Toroidal rotation: Native 1D steady momentum balance")
             lines.append(f"  Momentum diffusivity = {settings.diffusivity_m2_s:.4g} m²/s, "
-                         f"pinch = {settings.pinch_m_s:+.4g} m/s (negative inward), "
-                         f"edge angular velocity = {settings.edge_omega_rad_s:+.4g} rad/s.")
+                         f"pinch = {settings.pinch_m_s:+.4g} m/s (negative inward).")
+            if settings.edge_er_V_m is None:
+                lines.append(f"  Prescribed edge angular velocity = {settings.edge_omega_rad_s:+.4g} rad/s.")
+            elif result.rotation_profile is not None:
+                edge = result.rotation_profile["samples"][0]["edge_omega_rad_s"]
+                lines.append(f"  Edge rotation inferred from outward E_r = {settings.edge_er_V_m:+.4g} V/m "
+                             f"gives {edge:+.4g} rad/s.")
+            else:
+                lines.append(f"  Prescribed outward edge E_r = {settings.edge_er_V_m:+.4g} V/m.")
+            lines.append(f"  Main-ion force balance uses outboard poloidal velocity {settings.poloidal_velocity_m_s:+.4g} m/s.")
+            lines.append("  The edge pressure term uses the last shell centre for the pressure slope divided by density.")
             if result.rotation_profile is not None:
                 torque = result.rotation_profile["samples"][0]["total_thermal_torque_Nm"]
                 lines.append(f"  Net beam torque = {torque:+.4g} N·m (positive co-current).")
@@ -4337,7 +4414,10 @@ class HIJassApp(ctk.CTk):
         entries = {}
         for section, fields in groups.items():
             block = inputs.get(section, dataclasses.asdict(ROTATION_DEFAULTS) if section == "rotation" else None)
-            self._require_config_keys(block, fields, f"inputs.{section}")
+            optional = {"edge_er_V_m", "poloidal_velocity_m_s"} if section == "rotation" else set()
+            self._require_config_keys(block, fields - optional, f"inputs.{section}", optional=optional)
+            if section == "rotation":
+                block = dataclasses.asdict(ROTATION_DEFAULTS) | block
             for field, value in block.items():
                 key = f"{section}.{field}"
                 if value is None:
@@ -4616,9 +4696,13 @@ class HIJassApp(ctk.CTk):
         if native_rotation is not None:
             try:
                 defaults = dataclasses.asdict(ROTATION_DEFAULTS)
-                self._require_config_keys(native_rotation, defaults.keys(), "native_rotation")
+                optional = {"edge_er_V_m", "poloidal_velocity_m_s"}
+                self._require_config_keys(native_rotation, defaults.keys() - optional, "native_rotation",
+                                          optional=optional)
+                native_rotation = defaults | native_rotation
                 if any(type(value) not in (int, float) or not math.isfinite(value)
-                       for value in native_rotation.values()) or native_rotation["diffusivity_m2_s"] <= 0:
+                       for key, value in native_rotation.items()
+                       if key != "edge_er_V_m" or value is not None) or native_rotation["diffusivity_m2_s"] <= 0:
                     raise ValueError("Native rotation requires finite settings and positive diffusivity.")
             except (ValueError, OverflowError) as exc:
                 self.status.configure(text=f"Invalid: {exc}", text_color="#c0504d")
@@ -4682,7 +4766,7 @@ class HIJassApp(ctk.CTk):
         set_by_label(self.cx_model_var, CX_MODELS, plasma_dict.get("cx_model", "manual_fraction"))
         set_by_label(self.rotation_model_var, ROTATION_MODELS, plasma_dict.get("rotation_model", "off"))
         for field, value in (native_rotation or dataclasses.asdict(ROTATION_DEFAULTS)).items():
-            set_entry(f"rotation.{field}", value)
+            set_entry(f"rotation.{field}", "" if value is None else value)
         if native_rotation is not None:
             self.rotation_model_var.set("Native 1D + Parra" if record.get("parra_rotation") is True else "Native 1D")
         elif record.get("parra_rotation") is True:

@@ -89,7 +89,9 @@
           "properties": {
             "diffusivity_m2_s": {"type": ["number", "null"]},
             "pinch_m_s": {"type": ["number", "null"]},
-            "edge_omega_rad_s": {"type": ["number", "null"]}
+            "edge_omega_rad_s": {"type": ["number", "null"]},
+            "edge_er_V_m": {"type": ["number", "null"]},
+            "poloidal_velocity_m_s": {"type": ["number", "null"]}
           }
         },
         "plasma": {

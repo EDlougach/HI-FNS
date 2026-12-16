@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import numpy as np
 from jsonschema import Draft202012Validator
@@ -17,7 +18,7 @@ from hi_fns_app import HIJassApp, Result
 from operating_point_model import operating_point_model
 from operating_point_rotation import (NativeRotationSettings, project_velocity,
                                       solve_combined_rotation, solve_operating_point_rotation, solve_parra_rotation,
-                                      theta_averaged_velocity)
+                                      theta_averaged_velocity, toroidal_mach)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,6 +106,59 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                     intrinsic = solve_parra_rotation(model, point)
                     np.testing.assert_allclose(row["omega_rad_s"], intrinsic["samples"][0]["omega_rad_s"][1:])
 
+    def test_toroidal_mach_uses_thermal_sound_speed_and_keeps_direction(self):
+        from hotjass.physics import beam_mass_kg
+        from scipy.constants import elementary_charge
+
+        plasma = ponte_model((0, 0)).plasma
+        plasma.hydrogen_fraction, plasma.deuterium_fraction, plasma.tritium_fraction = 0, 1, 0
+        point = SimpleNamespace(Te_keV=3, Ti_keV=1, rho_profile=[0, 1],
+                                Te_profile_keV=[3, 0], Ti_profile_keV=[1, 0])
+        speed = np.sqrt(4000 * elementary_charge / beam_mass_kg("D"))
+        self.assertAlmostEqual(float(toroidal_mach(plasma, point, -speed / 2)), -0.5)
+        mach = toroidal_mach(plasma, point, [speed / 2, 0, speed], [0, 0.5, 1])
+        np.testing.assert_allclose(mach, [0.5, 0, np.nan])
+
+    def test_electric_field_with_beams_off_co_and_counter(self):
+        for provider in ("analytical_miller", "calculated_2d"):
+            for direction in (0, 1, -1):
+                with self.subTest(provider=provider, direction=direction):
+                    base = ponte_model((1.5 * abs(direction), 0))
+                    base.beams[0].co_current = direction >= 0
+                    model = operating_point_model(base, provider)
+                    point = model.operating_point()
+                    solution = solve_operating_point_rotation(model, point, NativeRotationSettings())
+                    field = solution["radial_electric_field"]
+                    row = solution["samples"][0]
+                    self.assertEqual(np.sign(row["total_thermal_torque_Nm"]), direction)
+                    self.assertEqual(np.sign(np.mean(row["omega_rad_s"])), direction)
+                    self.assertLess(np.median(field["pressure_V_m"]), 0)
+                    np.testing.assert_allclose(field["poloidal_flow_V_m"], 0)
+                    coefficient = np.asarray(field["toroidal_coefficient_V_s_m"])
+                    np.testing.assert_allclose(field["toroidal_flow_V_m"],
+                                               coefficient * np.r_[row["omega_rad_s"], 0])
+                    if direction:
+                        self.assertGreater(field["beam_torque_power_W"], 0)
+                    else:
+                        np.testing.assert_allclose(field["total_V_m"], field["pressure_V_m"])
+                        self.assertEqual(field["beam_torque_power_W"], 0)
+                        edge_er = field["total_V_m"][-1] + 500
+                        settings = NativeRotationSettings(edge_er_V_m=edge_er, poloidal_velocity_m_s=200)
+                        result = solve_combined_rotation(model, point, settings)
+                        combined = result["radial_electric_field"]
+                        combined_row = result["samples"][0]
+                        edge_omega = combined_row["edge_omega_rad_s"]
+                        self.assertNotEqual(edge_omega, 0)
+                        self.assertGreater(np.max(np.abs(combined["poloidal_flow_V_m"])), 0)
+                        self.assertAlmostEqual(combined["total_V_m"][-1], edge_er)
+                        np.testing.assert_allclose(
+                            combined["total_V_m"],
+                            np.asarray(combined["pressure_V_m"]) + combined["poloidal_flow_V_m"]
+                            + combined["toroidal_flow_V_m"],
+                        )
+                        np.testing.assert_allclose(combined["toroidal_flow_V_m"],
+                                                   coefficient * np.r_[combined_row["omega_rad_s"], edge_omega])
+
     @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
     def test_desktop_run_and_native_config_round_trip(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(hi_fns_app, "SETTINGS_PATH",
@@ -122,6 +176,8 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 app.beam_dir_var_0.set("co")
                 app.beam_dir_var_1.set("counter")
                 app._set_entry("rotation.diffusivity_m2_s", 1.6)
+                app._set_entry("rotation.edge_er_V_m", -1000)
+                app._set_entry("rotation.poloidal_velocity_m_s", 20)
                 document = app._config_document()
                 validator = Draft202012Validator(json.loads(
                     (ROOT / "docs/examples/machine-config-v1.schema.json").read_text()))
@@ -129,6 +185,12 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 entries, controls, *_ = app._decode_config(document)
                 self.assertEqual(controls["rotation_model"], "Native 1D")
                 self.assertEqual(float(entries["rotation.diffusivity_m2_s"]), 1.6)
+                self.assertEqual(float(entries["rotation.edge_er_V_m"]), -1000)
+                self.assertEqual(float(entries["rotation.poloidal_velocity_m_s"]), 20)
+                document["inputs"]["rotation"].pop("edge_er_V_m")
+                document["inputs"]["rotation"].pop("poloidal_velocity_m_s")
+                validator.validate(document)
+                self.assertEqual(app._decode_config(document)[0]["rotation.edge_er_V_m"], "")
                 legacy = json.loads((ROOT / "docs/examples/new-machine-draft.json").read_text())
                 self.assertEqual(float(app._decode_config(legacy)[0]["rotation.diffusivity_m2_s"]), 1.0)
                 app.tv_op.set("Rotation")
@@ -148,6 +210,23 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 self.assertIn("diffusivity = 1.6", app.assump_box.get("1.0", "end"))
                 references = app._active_reference_keys(app.last_result.model, native_rotation=True)
                 self.assertIn("rotation_native", references["Native 1D toroidal rotation"])
+                self.assertIn("Edge rotation inferred", app.assump_box.get("1.0", "end"))
+                app.rotation_plot_selector.set("Radial electric field")
+                app._render_rotation(app.last_result)
+                field_ax, = app.rotation_fig.axes
+                self.assertEqual([line.get_label() for line in field_ax.lines[:4]],
+                                 ["Ion pressure gradient", "Toroidal flow", "Poloidal flow", "Total"])
+                field_quantity = scientific.quantities["rotation.profile.electric_field_total"]
+                np.testing.assert_allclose(field_ax.lines[3].get_ydata() * 1000, field_quantity.values)
+                self.assertAlmostEqual(field_quantity.values[-1], -1000)
+                app.rotation_plot_selector.set("Mach number")
+                app._render_rotation(app.last_result)
+                mach = scientific.quantities["rotation.profile.toroidal_mach_number"]
+                np.testing.assert_allclose(app.rotation_fig.axes[0].lines[0].get_ydata(),
+                                           np.asarray(mach.values, dtype=float))
+                self.assertEqual(scientific.quantities["rotation.peak_absolute_toroidal_mach_number"].values,
+                                 np.nanmax(np.abs(np.asarray(mach.values, dtype=float))))
+                self.assertIn("Peak |Mφ|", app.rotation_readout.cget("text"))
                 app.rotation_plot_selector.set("R–Z map")
                 app._render_rotation(app.last_result)
                 app.rotation_canvas.draw()

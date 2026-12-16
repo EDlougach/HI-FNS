@@ -7,7 +7,7 @@ from types import MappingProxyType
 import numpy as np
 
 from hotjass import __version__, physics
-from operating_point_rotation import cumulative_torque, theta_averaged_velocity
+from operating_point_rotation import cumulative_torque, theta_averaged_velocity, toroidal_mach
 from scientific_results import (BeamComponent, Beamline, Coordinate, Grid, IntegrationMeasure,
                                 NumericalMetadata, Quantity, ScanResult, ScientificResult)
 
@@ -826,15 +826,24 @@ def _unavailable(data):
         data.add(id_, units, None, "hotjass v0.9.0", provenance="unavailable", dimensions=dims, reason=reason)
 
 
-def _rotation_results(data, model, settings, solution, error, *, parra):
+def _rotation_results(data, model, point, settings, solution, error, *, parra):
     combined = parra and settings is not None
     parra = parra and not combined
     source = "Native 1D + Parra fixed-background superposition" if combined else "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
     if settings is not None:
+        if settings.edge_er_V_m is None:
+            data.add("rotation.edge_angular_velocity", "rad s^-1", settings.edge_omega_rad_s, "Native 1D input",
+                     reference_frame=IP_FRAME)
+        else:
+            data.add("rotation.edge_electric_field", "V m^-1", settings.edge_er_V_m, "Native 1D boundary input",
+                     reference_frame="positive outward")
+            edge = solution["samples"][0]["edge_omega_rad_s"] if solution is not None else None
+            data.derived("rotation.edge_angular_velocity", "rad s^-1", edge, "Outboard edge main-ion force balance",
+                         reference_frame=IP_FRAME, reason=error if edge is None else None)
         for key, unit, value in (
             ("momentum_diffusivity", "m^2 s^-1", settings.diffusivity_m2_s),
             ("momentum_pinch", "m s^-1", settings.pinch_m_s),
-            ("edge_angular_velocity", "rad s^-1", settings.edge_omega_rad_s),
+            ("poloidal_velocity", "m s^-1", settings.poloidal_velocity_m_s),
         ):
             data.add(f"rotation.{key}", unit, value, "Native 1D input")
     if solution is None:
@@ -855,12 +864,27 @@ def _rotation_results(data, model, settings, solution, error, *, parra):
         data.grids[name] = _axis(name, coords, "1", definition, source=source)
     data.add("rotation.profile.angular_velocity", "rad s^-1", profile_omega, source,
              grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME)
-    data.derived("rotation.profile.theta_averaged_toroidal_velocity", "m s^-1",
-                 theta_averaged_velocity(model.equilibrium, profile_psi, profile_omega), source,
+    velocity = theta_averaged_velocity(model.equilibrium, profile_psi, profile_omega)
+    data.derived("rotation.profile.theta_averaged_toroidal_velocity", "m s^-1", velocity, source,
                  grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME,
                  normalization="Uniform geometric poloidal angle about the magnetic axis")
+    mach = toroidal_mach(model.plasma, point, velocity, model.volume_radius(np.sqrt(profile_psi)))
+    mach_source = "Toroidal velocity divided by the isothermal main-ion sound speed"
+    data.derived("rotation.profile.toroidal_mach_number", "1", mach, mach_source,
+                 grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME)
+    finite_mach = mach[np.isfinite(mach)]
+    data.derived("rotation.peak_absolute_toroidal_mach_number", "1",
+                 np.abs(finite_mach).max() if finite_mach.size else None, mach_source)
     data.derived("rotation.profile.omega_gradient", "rad s^-1", np.diff(omega) / np.diff(psi), source,
                  grid_ids=("rotation_shear_psi_n",))
+    field = solution.get("radial_electric_field")
+    if field is not None:
+        for name in ("pressure", "toroidal_flow", "poloidal_flow", "total"):
+            data.derived(f"rotation.profile.electric_field_{name}", "V m^-1", field[f"{name}_V_m"],
+                         "Main-ion force balance at the outboard midplane",
+                         grid_ids=("rotation_psi_n",), reference_frame="positive outward")
+        data.derived("rotation.beam_torque_power", "W", field["beam_torque_power_W"],
+                     "Sum of shell beam torque times angular velocity")
     if combined:
         mean_radius = theta_averaged_velocity(model.equilibrium, profile_psi, np.ones_like(profile_psi))
         for name in ("beam_response", "intrinsic"):
@@ -937,7 +961,12 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
     _operating_point(data, op, cfg, delayed, fields)
     if rotation_settings is not None or parra_rotation:
         data.quantities.pop("rotation.velocity", None)
-        _rotation_results(data, model, rotation_settings, rotation_profile, rotation_error, parra=parra_rotation)
+        _rotation_results(data, model, op, rotation_settings, rotation_profile, rotation_error, parra=parra_rotation)
+    elif op.feasible and cfg.rotation_model in ("manual", "momentum_balance"):
+        data.derived("rotation.toroidal_mach_number", "1",
+                     toroidal_mach(model.plasma, op, op.v_phi_m_s),
+                     "Bulk toroidal velocity divided by the isothermal main-ion sound speed",
+                     reference_frame=IP_FRAME)
     _profiles(data, op, cfg, delayed, thermal_flag)
     _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces,
                         prescribed=prescribed_thermal)
