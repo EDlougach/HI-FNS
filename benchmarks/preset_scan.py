@@ -65,7 +65,7 @@ def desktop_model(path, name):
                      if isinstance(node, ast.ClassDef) and node.name == "HIJassApp")
     globals_ = assignments(tree.body)
     scope = {"np": np, "HotJassModel": HotJassModel}
-    for key in ("DEFAULT_EQUILIBRIUM", "CONFINEMENT_MODES", "ORBIT_MODELS", "CX_MODELS", "ROTATION_MODELS",
+    for key in ("DEFAULT_EQUILIBRIUM", "CONFINEMENT_MODES", "ORBIT_MODELS", "CX_MODELS", "ROTATION_MODELS", "BALANCE_MODES",
                 "SHINE_LABEL_TO_MODEL", "BEAM_SHARE_FIELDS", "DEFAULT_BEAM_ENERGY_FRACTIONS"):
         scope[key] = ast.literal_eval(globals_[key])
     from operating_point_rotation import NativeRotationSettings

@@ -15,10 +15,12 @@ from jsonschema import Draft202012Validator
 import hi_fns_app
 from benchmarks.preset_scan import desktop_model
 from hi_fns_app import HIJassApp, Result
+from rotation_extensions import BalanceExtensions
 from operating_point_model import operating_point_model
-from operating_point_rotation import (NativeRotationSettings, project_velocity,
+from hotjass_results import from_hotjass
+from operating_point_rotation import (MomentumBalanceSettings, NativeRotationSettings, manual_rotation_profile, project_velocity,
                                       solve_combined_rotation, solve_operating_point_rotation, solve_parra_rotation,
-                                      theta_averaged_velocity, toroidal_mach)
+                                      solve_transient_combined_rotation, theta_averaged_velocity, toroidal_mach)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +35,212 @@ def ponte_model(powers=(1.5, 1.0)):
 
 
 class OperatingPointRotationAcceptance(unittest.TestCase):
+    def test_balance_transport_and_export_on_all_equilibria(self):
+        for provider in ("reduced_0.5D", "analytical_miller", "calculated_2d"):
+            with self.subTest(provider=provider):
+                model = operating_point_model(ponte_model((1.5, 0.)), provider)
+                op = model.operating_point()
+                settings = MomentumBalanceSettings(1.3, None, -400.)
+                solution = solve_operating_point_rotation(model, op, settings)
+                info = solution["momentum_balance"]
+                self.assertAlmostEqual(info["effective_time_s"], 1.3 * op.tau_Ei_s)
+                self.assertGreater(info["diffusivity_m2_s"], 0)
+                explicit = MomentumBalanceSettings(None, info["diffusivity_m2_s"], -400.)
+                check = solve_operating_point_rotation(model, op, explicit)
+                np.testing.assert_allclose(solution["samples"][0]["omega_rad_s"], check["samples"][0]["omega_rad_s"])
+                for result, params in ((solution, settings), (check, explicit)):
+                    data = from_hotjass(model, op, rotation_settings=params, rotation_profile=result)
+                    q = data.quantities
+                    self.assertEqual(data.models["rotation"], params.mode)
+                    self.assertAlmostEqual(q["rotation.momentum_diffusivity"].values, info["diffusivity_m2_s"])
+                    np.testing.assert_allclose(q["rotation.profile.outward_momentum_flux"].values,
+                                               q["rotation.profile.cumulative_torque_net"].values, atol=1e-9)
+                    self.assertEqual(q["rotation.profile.angular_velocity"].values[-1], -400.)
+                    if provider == "reduced_0.5D":
+                        self.assertIn("rotation_volume_fraction", data.grids)
+                        self.assertNotIn("rotation_psi_n", data.grids)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
+    def test_balance_desktop_modes(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hi_fns_app, "SETTINGS_PATH",
+                                                                  Path(folder) / "settings.json"):
+            app = HIJassApp()
+            try:
+                app.update()
+                with patch.object(app, "_run"):
+                    app._apply_preset("JET")
+                app.tv_op.set("Rotation")
+                app._on_result_tab_shown("Rotation")
+                app._set_entry("models.tau_phi_over_tauEi", 1.2)
+                app._set_entry("rotation.edge_omega_rad_s", 2000.)
+                app._set_entry("rotation.edge_er_V_m", -900.)
+                validator = Draft202012Validator(json.loads(
+                    (ROOT / "docs/examples/machine-config-v1.schema.json").read_text()))
+                scan = hi_fns_app.HotJassModel.density_scan
+                for label, mode in (("1D Momentum balance (τφ)", "balance_1d_tau"),
+                                    ("1D Momentum balance (χφ)", "balance_1d_chi")):
+                    app.rotation_model_var.set(label)
+                    document = app._config_document()
+                    validator.validate(document)
+                    self.assertEqual(app._decode_config(document)[1]["rotation_model"], label)
+                    with patch.object(hi_fns_app.HotJassModel, "density_scan",
+                                      lambda m, n_e=None: scan(m, [m.plasma.central_density] if n_e is None else n_e)):
+                        app._run()
+                        self._wait_for_run(app)
+                    self.assertEqual(app.equilibrium_var.get(), hi_fns_app.DEFAULT_EQUILIBRIUM)
+                    self.assertIsNotNone(app.last_result.rotation_profile, app.last_result.rotation_error)
+                    data = app._scientific_result(app.last_result)
+                    self.assertEqual(data.models["rotation"], mode)
+                    self.assertIn("χφ =", app.rotation_readout.cget("text"))
+                    self.assertEqual(len(app.rotation_fig.axes), 4)
+                    self.assertEqual(data.quantities["rotation.edge_angular_velocity"].values, 2000.)
+                    self.assertNotIn("R–Z map", app.rotation_plot_selector.cget("values"))
+                    if mode == "balance_1d_tau":
+                        self.assertAlmostEqual(data.quantities["rotation.confinement_time"].values,
+                                               1.2 * app.last_result.op.tau_Ei_s)
+                        app._set_entry("rotation.diffusivity_m2_s", 2.5)
+                    else:
+                        self.assertEqual(data.quantities["rotation.momentum_diffusivity"].values, 2.5)
+            finally:
+                self._close_app(app)
+
+    def test_extended_transport_closure_and_export(self):
+        ext = BalanceExtensions(chi_edge_over_core=2., pinch_multiplier=.125, particle_convection=True,
+                                recycling=.5, pellet_fraction=.25, layer_fraction=.5,
+                                slip_length_m=.01, cx_edge_rate_s=4.)
+        for provider in ("reduced_0.5D", "analytical_miller", "calculated_2d"):
+            with self.subTest(provider=provider):
+                model = operating_point_model(ponte_model((1.5, 0.)), provider)
+                op = model.operating_point()
+                settings = MomentumBalanceSettings(extensions=ext)
+                result = solve_operating_point_rotation(model, op, settings)
+                info = result["momentum_balance"]
+                self.assertAlmostEqual(info["effective_time_s"], op.tau_Ei_s)
+                explicit = MomentumBalanceSettings(None, info["diffusivity_m2_s"], extensions=ext)
+                check = solve_operating_point_rotation(model, op, explicit)
+                row = result["samples"][0]
+                np.testing.assert_allclose(row["omega_rad_s"], check["samples"][0]["omega_rad_s"])
+                q = from_hotjass(model, op, rotation_settings=settings, rotation_profile=result).quantities
+                profile = lambda name: np.array(q["rotation.profile." + name].values)
+                self.assertGreater(q["rotation.edge_angular_velocity"].values, 0.)
+                self.assertAlmostEqual(profile("face_diffusivity")[-1] / profile("face_diffusivity")[0], 2.)
+                self.assertLess(min(profile("face_pinch")), 0.)
+                self.assertEqual(profile("pinch_flux")[-1], 0.)
+                np.testing.assert_allclose(profile("outward_momentum_flux"), profile("diffusive_flux")
+                                           + profile("convective_flux") + profile("pinch_flux"), atol=1e-9)
+                np.testing.assert_allclose(profile("cumulative_torque_net"), profile("outward_momentum_flux")
+                                           + profile("enclosed_cx_braking") + profile("enclosed_exit_torque"), atol=1e-8)
+                self.assertLess(max(abs(profile("shell_residual"))), 1e-8)
+                rates = info["particle_rates"]
+                self.assertAlmostEqual(rates["net_particle_time_s"], 2 * op.tau_E_s)
+                self.assertAlmostEqual(rates["recycled_s"] / rates["gross_s"], .5)
+                self.assertAlmostEqual(profile("outward_particle_rate")[-1] / rates["gross_s"], .5)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
+    def test_transport_controls_and_record(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hi_fns_app, "SETTINGS_PATH",
+                                                                  Path(folder) / "settings.json"):
+            app = HIJassApp()
+            try:
+                app.update()
+                with patch.object(app, "_run"):
+                    app._apply_preset("JET")
+                app.tv_op.set("Rotation")
+                app._on_result_tab_shown("Rotation")
+                app.rotation_model_var.set("1D Momentum balance (χφ)")
+                app.particle_convection_var.set(True)
+                for key, value in {"slip_length_m": .01, "chi_edge_over_core": 2, "pinch_multiplier": .125,
+                                   "pinch_peak_rho": .65, "recycling": .5, "layer_fraction": .5, "cx_braking_Nm": 2}.items():
+                    app._set_entry("momentum." + key, value)
+                app._set_entry("diagnostics.confinement_multiplier", 1.5)
+                document = app._config_document()
+                Draft202012Validator(json.loads(
+                    (ROOT / "docs/examples/machine-config-v1.schema.json").read_text())).validate(document)
+                app._new_machine()
+                self.assertFalse(app.particle_convection_var.get())
+                app._apply_config_inputs(*app._decode_config(document))
+                self.assertEqual(app._config_document(), document)
+                app._set_entry("momentum.cx_edge_rate_s", 1)
+                self.assertFalse(app._run())
+                self.assertIn("one thermal CX", app.status.cget("text"))
+                app._set_entry("momentum.cx_edge_rate_s", 0)
+                scan = hi_fns_app.HotJassModel.density_scan
+                with patch.object(hi_fns_app.HotJassModel, "density_scan",
+                                  lambda m, n_e=None: scan(m, [m.plasma.central_density] if n_e is None else n_e)):
+                    self.assertTrue(app._run(), app.status.cget("text"))
+                    self._wait_for_run(app)
+                result = app.last_result
+                self.assertIsNotNone(result.rotation_profile, result.rotation_error)
+                self.assertIn("Transport", app.rotation_plot_selector.cget("values"))
+                app.rotation_plot_selector.set("Transport")
+                app._render_rotation(result)
+                self.assertEqual(len(app.rotation_fig.axes), 4)
+                data = app._scientific_result(result)
+                self.assertAlmostEqual(data.quantities["rotation.particles.net_particle_time"].values,
+                                       1.5 * result.op.tau_E_s)
+                self.assertAlmostEqual(data.quantities["rotation.profile.enclosed_cx_braking"].values[-1], 2.)
+                record = str(Path(folder) / "record.json")
+                with patch.object(hi_fns_app.filedialog, "asksaveasfilename", return_value=record):
+                    app._export_json()
+                with patch.object(app, "_run"), patch.object(hi_fns_app.filedialog, "askopenfilename", return_value=record):
+                    app._apply_preset("PONTE")
+                    app._import_json()
+                self.assertTrue(app.particle_convection_var.get())
+                self.assertEqual(float(app.entries["momentum.recycling"].get()), .5)
+                self.assertEqual(float(app.entries["momentum.pinch_peak_rho"].get()), .65)
+                self.assertEqual(float(app.entries["momentum.slip_length_m"].get()), .01)
+            finally:
+                self._close_app(app)
+
+    def test_manual_ti_shape_on_nonuniform_thermal_mass_grid(self):
+        plasma = ponte_model().plasma
+        point = SimpleNamespace(feasible=True, rho_profile=[0, .2, .65, 1],
+                                n_fuel_profile_m3=[9e19, 7e19, 2e19, 1e19],
+                                Ti_profile_keV=[9, 6, 3, 1], Te_profile_keV=[5, 4, 2, .5],
+                                Te_keV=3., Ti_keV=4.)
+        # Independent trapezoid weights for 2 rho d rho on this grid.
+        weights = np.array([0, .2 * .65, .65 * .8, .35]) * point.n_fuel_profile_m3
+        for mean in (-12000., 0., 12000.):
+            point.v_phi_m_s = mean
+            profile = manual_rotation_profile(plasma, point)
+            self.assertAlmostEqual(np.average(profile.velocity_m_s, weights=weights), mean)
+            self.assertAlmostEqual(profile.mean_ti_keV, np.average(point.Ti_profile_keV, weights=weights))
+            np.testing.assert_allclose(profile.velocity_m_s / point.Ti_profile_keV,
+                                       mean / profile.mean_ti_keV)
+            np.testing.assert_array_equal(np.sign(profile.mach), np.full(4, np.sign(mean)))
+        point.Ti_profile_keV = [0.] * 4
+        with self.assertRaisesRegex(ValueError, "positive mass-weighted"):
+            manual_rotation_profile(plasma, point)
+        point.n_fuel_profile_m3 = [0.] * 4
+        with self.assertRaisesRegex(ValueError, "positive thermal fuel mass"):
+            manual_rotation_profile(plasma, point)
+
+    def test_manual_profiles_in_scientific_results(self):
+        for provider in ("reduced_0.5D", "analytical_miller", "calculated_2d"):
+            with self.subTest(provider=provider):
+                base = ponte_model()
+                base.plasma.rotation_model = "manual"
+                base.plasma.manual_v_phi_m_s = -13000.
+                base.plasma.profile_averaging = True
+                model = operating_point_model(base, provider)
+                op = model.operating_point()
+                result = from_hotjass(model, op)
+                q = result.quantities
+                v = np.asarray(q["rotation.profile.toroidal_velocity"].values)
+                w = np.asarray(result.grids["plasma_rho"].measures[0].weights) * op.n_fuel_profile_m3
+                self.assertAlmostEqual(np.average(v, weights=w), -13000.)
+                self.assertEqual(q["rotation.velocity"].values, -13000.)
+                self.assertEqual(q["rotation.velocity_axis"].values, v[0])
+                self.assertLess(v[0], -13000.)
+                np.testing.assert_allclose(v / v[0], np.asarray(op.Ti_profile_keV) / op.Ti_profile_keV[0])
+                self.assertEqual(q["rotation.profile.toroidal_mach_number"].grid_ids, ("plasma_rho",))
+        base.plasma.profile_averaging = False
+        result = from_hotjass(base, base.operating_point())
+        q = result.quantities
+        self.assertEqual(q["rotation.profile.toroidal_velocity"].values, (-13000., -13000.))
+        np.testing.assert_allclose(q["rotation.profile.toroidal_mach_number"].values,
+                                   q["rotation.toroidal_mach_number"].values)
+
     def test_geometric_theta_average_of_circular_surfaces(self):
         from beamplasma import MillerBoundary, MillerEquilibrium
 
@@ -105,6 +313,21 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 if not any(powers):
                     intrinsic = solve_parra_rotation(model, point)
                     np.testing.assert_allclose(row["omega_rad_s"], intrinsic["samples"][0]["omega_rad_s"][1:])
+
+    def test_transient_combined_uses_the_same_initial_total_and_boundary(self):
+        from benchmarks.rotation_r1_acceptance import cylinder
+        import copy
+
+        case, _ = cylinder([0, 1], torque_density=0.0, diffusivity=0.0, edge_omega=23.0)
+        case["initial_omega_rad_s"] = [9.0]
+        case["samples"].append(copy.deepcopy(case["samples"][0]))
+        case["samples"][1]["time_s"] = 2.0
+        result = solve_transient_combined_rotation(case, [[-3.0], [-5.0]])
+        self.assertAlmostEqual(result["samples"][0]["omega_rad_s"][0], 9.0)
+        self.assertAlmostEqual(result["samples"][1]["omega_rad_s"][0], 7.0)
+        self.assertEqual(result["samples"][1]["edge_omega_rad_s"], 23.0)
+        self.assertEqual(case["initial_omega_rad_s"], [9.0])
+        self.assertEqual(len(result["beam_response_intervals"]), 1)
 
     def test_toroidal_mach_uses_thermal_sound_speed_and_keeps_direction(self):
         from hotjass.physics import beam_mass_kg
@@ -254,7 +477,46 @@ class OperatingPointRotationAcceptance(unittest.TestCase):
                 axis = next(line for line in lines if line.get_gid() == "magnetic-axis")
                 np.testing.assert_allclose(axis.get_xydata()[0], equilibrium.axis)
             finally:
-                app.destroy()
+                self._close_app(app)
+
+    @unittest.skipUnless(os.environ.get("DISPLAY"), "Tk test requires a display or xvfb-run")
+    def test_manual_desktop_profile_and_signed_mean_round_trip(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(hi_fns_app, "SETTINGS_PATH",
+                                                                  Path(folder) / "settings.json"):
+            app = HIJassApp()
+            try:
+                app.update()
+                with patch.object(app, "_run"):
+                    app._apply_preset("JET")
+                app.rotation_model_var.set("Manual v_phi")
+                app._set_entry("models.manual_v_phi_m_s", -18000)
+                entries, controls, *_ = app._decode_config(app._config_document())
+                self.assertEqual(controls["rotation_model"], "Manual v_phi")
+                self.assertEqual(float(entries["models.manual_v_phi_m_s"]), -18000.)
+                app.tv_op.set("Rotation")
+                app._on_result_tab_shown("Rotation")
+                app._run()
+                self._wait_for_run(app)
+                q = app._scientific_result(app.last_result).quantities
+                self.assertIn("Thermal mass mean", app.rotation_readout.cget("text"))
+                ax, = app.rotation_fig.axes
+                np.testing.assert_allclose(ax.lines[0].get_ydata() * 1000,
+                                           q["rotation.profile.toroidal_velocity"].values)
+                np.testing.assert_allclose(ax.lines[1].get_ydata(), -18.)
+                app.rotation_plot_selector.set("Mach number")
+                app._render_rotation(app.last_result)
+                plotted = app.rotation_fig.axes[0].lines[0].get_ydata()
+                np.testing.assert_allclose(plotted, np.asarray(q["rotation.profile.toroidal_mach_number"].values,
+                                                              dtype=float), equal_nan=True)
+            finally:
+                self._close_app(app)
+
+    @staticmethod
+    def _close_app(app):
+        # Prevent scheduled CustomTkinter callbacks from running in the next test.
+        for callback in app.tk.call("after", "info"):
+            app.tk.call("after", "cancel", callback)
+        app.destroy()
 
     def _wait_for_run(self, app):
         end = time.monotonic() + 40

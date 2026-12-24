@@ -26,7 +26,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
 | **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
-| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi**, **Momentum balance**, **Native 1D**, **Parra intrinsic**, or **Native 1D + Parra**. Both Native 1D modes take positive momentum diffusivity, signed momentum pinch (negative is inward), and either an edge angular rotation or an optional edge radial electric field. |
+| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi**, **1D Momentum balance (τφ)**, **1D Momentum balance (χφ)**, **Momentum balance** (legacy 0D), **Native 1D**, **Parra intrinsic**, or **Native 1D + Parra**. Both [1D momentum balance](#1d-momentum-balance) modes offer radial diffusivity, convection, recycling, pinch, edge and thermal CX controls. Both Native 1D modes take positive momentum diffusivity, signed momentum pinch (negative is inward), and either an edge angular rotation or an optional edge radial electric field. |
 | **Fusion** | **Centre-of-mass beam cross-sections** in **Models** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
 | **Aux heating (ECRH / ICRH)** | Powers are in MW. ECRH assigns the remainder of its electron fraction to ions. For active ICRH, the two fractions must sum to one within 0.0001. **e-i equipartition** and **alpha self-heating** are in **Models**. |
 
@@ -44,7 +44,7 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 | Operating point | **Beam** | **Geometry** shows the tokamak top view and plasma cross-section. **Deposition and spectra** shows beam-axis attenuation, radial confined birth, electron and ion heating, and the residence spectrum. |
 | Operating point | **Profiles** | Radial electron, fast-ion, and thermal-ion densities, temperatures, and thermalization. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
-| Operating point | **Rotation** | Native 1D shows a 2×2 view of angular rotation, θ-averaged toroidal velocity, angular-velocity shear, and cumulative signed co-, counter- and net torque. The R–Z velocity map shows flux contours and the magnetic axis. Manual and 0D modes report one bulk velocity. |
+| Operating point | **Rotation** | 1D Momentum balance and Native 1D show a 2×2 view of angular rotation, θ-averaged toroidal velocity, angular-velocity shear, and cumulative signed co-, counter- and net torque. The R–Z velocity map shows flux contours and the magnetic axis. Manual shows the signed mean, the ion-temperature-shaped velocity profile and local Mach number. The 0D momentum balance reports a bulk velocity. |
 | Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions, plus radial thermal and beam-target fusion power density. **Neutron source and first wall** shows the neutron source density map, wall loading, and poloidal profiles of normal current and scalar flux. |
 | Operating point | **Power** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
@@ -56,6 +56,140 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 **Beam → Geometry** shows the poloidal cross-section with a magnetic-axis marker. **Reduced 0.5D** shows the D-shaped boundary. **Analytical Miller** adds normalized poloidal-flux contours. **Calculated 2D** shows signed poloidal flux in Wb/rad with a color scale and flux contours.
 
 **Current** evaluates on first view of a solved result and reuses its cache until a new result is available. The inductive remainder can be negative, and the decomposition uses the prescribed total current.
+
+### 1D momentum balance
+
+Use this steady model to ask how the same beam torque produces different rotation profiles as transport changes. Start with **Rotation → 1D Momentum balance (τφ)**, keep **Momentum confinement τφ / τE,i** at 1 and **Edge rotation** at 0 rad/s, and press **Run**. Record the inferred χφ and the radial profile. Select **1D Momentum balance (χφ)**, enter that diffusivity in m²/s and run again. With the same boundary and no extensions the two profiles coincide.
+
+Open **Rotation → Transport extensions** to change one physical assumption at a time. To return to pure diffusion set **Edge / core χφ** to 1, set **Inward pinch λ**, **Slip length**, **Thermal CX torque** and **CX edge drag** to zero, and clear **Particle convection**. The separate **Momentum pinch [m/s]**, poloidal velocity and edge electric field entries apply only to Native 1D. Folded sections retain their settings.
+
+| Question | Control and starting value | What to compare |
+|---|---|---|
+| Does weaker core diffusion explain the central peak? | **Edge / core χφ** 1 → 2 | Core shear, velocity and mean χφ |
+| Does redistribution help at the same diffusivity? | **Inward pinch λ** 0 → 0.125 | Central peak and volume-wide error |
+| What do escaping ions carry? | **Particle convection** off → on | Net particle flow and outward convection |
+| How strongly do cold returns affect the edge? | **Recycling** 0 → 0.5, **Return depth** 0.014 m | Particle flow inside the source layer |
+| Where do ions lose momentum? | **Layer share** 0 → 0.5 at 0.03 m, or **Slip length** 0 → 0.01 m | Layer torque, edge rotation and boundary stress |
+| Does thermal neutral drag matter? | Enter a signed CX torque or a positive edge drag rate | Integrated CX torque and change in rotation |
+
+These are sensitivity tests. The example values have no universal calibration. Save a run record for each comparison. Use **Results → Profiles** or scientific JSON/CSV ZIP to compare solutions on the same radial coordinate.
+
+#### Conservation equation and geometry
+
+Positive Ωφ is co-current. Flux is positive outward for positive angular momentum. For shell j with thermal fuel mass density ρₘ, volume ΔV and mean squared major radius ⟨R²⟩, the moment of inertia is Iⱼ = ρₘ,ⱼ ⟨R²⟩ⱼ ΔVⱼ. The source is the signed angular momentum of confined beam births deposited locally. The steady balance at each face is
+
+$$
+F_{\rm diff}+F_{\rm adv}+F_{\rm pinch}
+= T_{\rm NBI}(<r)-C_{\rm CX}(<r)-T_{\rm exit}(<r).
+$$
+
+All terms are surface flows or cumulative torques in N·m. Axis flux is zero. Each shell receives the flux leaving its inner neighbour. Positive CX and exit terms remove co-current momentum. A negative term can occur in a counter-rotating region. The solver uses a fixed temperature and density background. Rotation has no feedback into the beam, thermal solution or density scan. The local source omits return-current torque, subsequent fast-ion redistribution and intrinsic rotation.
+
+For **Reduced 0.5D**, nested similar ellipses share the lever arm R₀. The transport coordinate u is the enclosed volume fraction. Resolved equilibria use normalized poloidal flux u = ψₙ and contour integrals. In both cases the shape functions below use x = V(<r)/V, ρ = √x and approximate distance to the edge d = a(1 − ρ). Physical depth along a neutral trajectory can differ from d. The JET replay approximates ρ by normalized toroidal flux radius.
+
+#### Diffusion and the two closure choices
+
+The outward diffusive flux is the drop in Ω across a face times its conductance. With adjacent centres separated by Δu, the conductance is χφ ρₘ ∫ R² |∇u| dA / Δu. Interior face density is interpolated in u. The final interval ends at the edge and uses the last shell density. For q = **Edge / core χφ** > 0, the linear profile
+
+$$
+\chi_\phi(x)=\bar\chi_\phi\,\frac{2[1+(q-1)x]}{1+q}
+$$
+
+has volume mean χ̄φ. A ratio of 2 yields ⅔ of the mean on axis and 4/3 at the edge. A ratio below 1 reverses the trend.
+
+- **χφ mode** fixes χ̄φ. The calculated response time is the excess angular momentum divided by the signed net beam torque. This mode is useful for balanced co- and counter-injection. The response time is unavailable when the net drive is too small to resolve.
+- **τφ mode** sets τφ to the entered ratio times the solved ion energy time. The solver requires Σ Iⱼ(Ωⱼ − Ω_edge) = τφ T_NBI. This constrains the inertia-weighted mean above edge corotation. With pure diffusion, solve once at unit diffusivity and zero edge. The ratio of that response time to the requested time gives χ̄φ in m²/s. With extensions, solve the full equations at trial positive diffusivities and search for a single bracketed root. A prescribed time cannot determine the radial shape as well.
+
+The time describes the total steady response to the applied beam torque. Adding another volume loss Lφ/τφ would count transport twice. A diffusivity inferred from an observed total response may already include convection, pinch and CX. Holding that coefficient fixed while enabling explicit losses is a sensitivity test. Use an independently constrained diffusive coefficient for prediction.
+
+When |T_NBI| is at most 10⁻⁶ times the sum of absolute component shell torques, or the extended solve finds zero or multiple bracketed roots, use explicit χφ and check the signs and magnitudes of the drive and sinks. Pure diffusion with no local torque gives rigid edge corotation and an undetermined inferred diffusivity. Extended time inference requires a resolvable drive.
+
+#### Particle confinement, recycling and convection
+
+Select **Particle convection**. Set the **Particle confinement multiplier** under **Particle balance diagnostics**. With multiplier k (default 2), net τp = k τE,e. The thermal inventory N follows from the shell mass and the H/D/T mixture. For return fraction 0 ≤ ℛ < 1 the retained fresh supply S, gross exhaust G and gross residence time obey
+
+$$
+S=N/\tau_p,\qquad G=S/(1-\mathcal R),\qquad
+S_{\rm return}=\mathcal R G,\qquad \tau_{\rm gross}=(1-\mathcal R)\tau_p.
+$$
+
+At 50% recycling two ions leave for each fresh ion supplied. Entering a gross time as a net time changes the physical source. The rotation model keeps one effective thermal species with the fuel-weighted ion mass. It uses the confinement convention of the particle diagnostic and neglects isotope-specific burn and removal. Its shell inventory and required supply can therefore differ from the separate species balance.
+
+HI-FNS subtracts surviving beam particles from S. Each energy component uses its injection rate, capture, prompt orbit loss, CX particle loss and available delayed particle loss. The normalized confined-birth profile distributes this rate radially. The beam impulse is already in T_NBI. If the beam exceeds S, the assumed steady inventory needs additional removal. Review the particle time and beam supply before interpreting the result.
+
+**Pellet share** splits the remaining fresh fuel between a Gaussian pellet source centred at ρ = 0.971 with width σ = 0.012 and gas. Gas and recycled births each follow exp(−d/ℓ) with independent **Gas depth** and **Return depth** in metres. Both default to 0.014 m. All source shapes are normalized using shell volume. These are effective ionization profiles. The model has no neutral trajectory, pellet ablation or wall retention calculation.
+
+The outward current J across each face sums gas, pellet, beam and recycled births inside the surface and subtracts distributed exits. The angular momentum flow is F_adv = mᵢ ⟨R²⟩ J Ω_up, using the upstream shell for the direction of J. An inward current is possible close to a localized edge source. Cold returns enter with zero momentum. Accelerating them draws on the same conserved momentum budget, so a separate recycling drag would duplicate this loss.
+
+#### Edge rotation, slip and distributed exhaust
+
+With **Slip length** zero, **Edge rotation** prescribes Ω_edge. The remaining escaping ions cross with this angular velocity. A stationary boundary carries zero advected momentum even with a large particle current. Diffusive stress can still remove momentum there.
+
+A positive slip length ℓ replaces the prescribed velocity with a stress against a stationary exterior. Solve K(Ω_last − Ω_edge) = H Ω_edge, where K is the final diffusive conductance and H = ρₘ,edge χ_edge ∫ R² dA / ℓ. HI-FNS uses the last shell density if the supplied boundary density vanishes. Increasing ℓ weakens stress at a given speed. Particle export uses the solved edge speed. This stress supplies the boundary condition once.
+
+**Layer share** f between 0 and 1 moves fG departures into a density-weighted exponential layer proportional to nⱼ ΔVⱼ exp(−dⱼ / **Exit depth**). Each local exit rate Qⱼ removes mᵢ ⟨R²⟩ⱼ Qⱼ Ωⱼ. Subtracting Qⱼ from the current leaves (1 − f)G to cross the boundary. Layer share and recycling fraction have distinct meanings. Use the layer only for ordinary particle removal separate from charge exchange.
+
+#### Thermal charge exchange and inward pinch
+
+Thermal charge exchange can transfer momentum to an escaping neutral while replacing the ion with a cold ion. This can brake the plasma without a net particle loss. The **Models → CX-loss model** already acts on fast beam particles. The following controls apply only to additional thermal momentum transfer. Choose one law, or leave both at zero.
+
+- **Thermal CX torque [N·m]** distributes a signed integrated braking torque in proportion to nⱼ ΔVⱼ exp(−dⱼ / **CX depth**). Positive values oppose co-current rotation. This imposed torque persists at zero speed. Check its sign wherever rotation reverses.
+- **CX edge drag [1/s]** applies the local torque Iⱼ ν_edge exp(−dⱼ / **CX depth**) Ωⱼ. It changes sign with Ω and vanishes at rest. Neither law computes neutrals self-consistently. The JET benchmark supplies a signed published radial CX profile in place of both approximations.
+
+An inward momentum pinch redistributes angular momentum independently of the net particle current. Its velocity is Vp = −λ P(ρ) χφ/R₀. The flux is ρₘ Vp Ω_up ∫ R² dA, with the upstream value chosen separately from particle convection. **Inward pinch λ** is dimensionless and nonnegative. P is piecewise linear through (ρ, P) = (0, 0), (0.25, 1), (ρ_peak, 5), (0.95, 0), (1, 0). Set **Pinch peak ρ** strictly between 0.25 and 0.95. Moving it inward from 0.85 moves the strongest normalized pinch toward the core. A varying χφ can shift the actual speed maximum. The interior scale comes from [Weisen et al. (2012)](https://doi.org/10.1088/0029-5515/52/4/042001). The taper and use of volume radius are modelling choices. The pinch has zero boundary flux. Its strength has no independent measurement for either replayed shot.
+
+#### Reading the transport diagnostics
+
+Press **Run**, then open **Operating point → Rotation → Transport** with any extension active. Compare the three outward fluxes, cumulative beam drive and losses, net particle current and shell residual. The shell residual is local beam torque minus CX, distributed exit torque and the outward flux difference. Its magnitude should be small compared with the applied torque scale. A small residual checks numerical conservation. It cannot establish that a source profile is physically correct.
+
+**Results** includes the solved edge rate, effective time, face χφ, pinch velocity, particle rates and residuals. **Assumptions** records the selected laws. The radial electric field and R–Z map require a resolved equilibrium. In a comparison, keep the background, torque and edge conditions fixed unless they are the quantities being tested.
+
+#### JET comparison and known discrepancy
+
+The [JET replay and input assumptions](rotation/MOMENTUM_BALANCE.md) use approximate [Field et al. (2021)](https://doi.org/10.1088/1361-6587/ac1567) profiles. The desktop JET preset is a design point. The replay uses the two published discharges and their supplied beam and CX torques. The table gives angular-velocity RMSE in krad/s at 17 equally weighted radii from 0.10 to 0.90, without rescaling to the fitted mean.
+
+| Model, 480 shells | #94980 gas | #96713 gas and pellets |
+|---|---:|---:|
+| Stage 2 diffusion only | 18.41 | 16.14 |
+| Stage 3 reference, fixed τφ | 18.58 | 16.59 |
+| Stage 3 reference, fixed χ̄φ | 11.26 | 17.11 |
+| Fixed χ̄φ, q = 2 and 1 cm slip | 10.65 | 14.69 |
+| Fixed χ̄φ, q = 2 and λ = 0.125 | 10.42 | 14.09 |
+| Same weak pinch with half the exhaust in a 3 cm layer | 9.90 | 14.50 |
+
+With fixed τφ, the zero-edge inertia-weighted means are already 62.47 and 80.91 krad/s, compared with fitted means of 47.82 and 70.85. Redistributing momentum can sharpen one core while increasing absolute error in the other shot. The weak-pinch settings were explored after inspecting these same two shots.
+
+At ρ = 0.90, inserting the fitted rotation into the reference particle model gives convective flows of 1.22 and 1.33 N·m. The digitized TRANSP curves give about 4.44 and 4.72 N·m. Possible contributors include the assumed beam supply, neutral penetration, fuel retention, geometry and differences in particle accounting. The published TRANSP analysis omitted pellet ablation. Rotation agreement alone cannot select a unique recycling fraction, pinch or diffusivity. Use these comparisons to investigate sensitivity.
+
+#### Stage 3D — why the particle current matters
+
+The JET comparison separates two questions. How many ions cross a surface, and how much angular momentum does each carry? First use the published fitted rotation in both calculations. This holds angular velocity fixed and exposes differences in particle accounting. Then use the rotation solved by HI-FNS to test the combined prediction.
+
+In the steady model, the net number of ions crossing a surface per second, J, equals the sum of births inside it minus the sum of removals. In the reduced JET geometry the corresponding angular momentum flow is approximately mᵢ R₀² Ωφ J. Dividing a published angular momentum flow by the fitted momentum per ion gives a **deuterium-equivalent current**. The inference depends on the species mixture, lever arm and rotation fit. Near a rotation zero this division is unreliable.
+
+| Diagnostic at ρ = 0.90 | #94980 | #96713 |
+|---|---:|---:|
+| Stage 3C current (10²¹ ions/s) | 1.45 | 1.52 |
+| Current inferred from the TRANSP curve (10²¹ ions/s) | 5.26 | 5.41 |
+| Stage 3C effective particle diffusivity (m²/s) | 0.108 | 0.118 |
+| Inferred effective particle diffusivity (m²/s) | 0.393 | 0.419 |
+| Inferred net outward speed (m/s) | 0.742 | 0.754 |
+
+**Particle diffusion and drift.** For a radial coordinate r in metres and effective surface area A, the outward particle flux density obeys
+
+$$
+\Gamma = J/A = -D_p\,dn/dr + n v_p .
+$$
+
+The effective diffusivity sets the drift to zero. The net speed Γ/n attributes the entire flux to flow. These are two ways of describing one current. For example, choosing Dₚ = 0.5 m²/s instead gives inward residual drifts of 0.20 and 0.15 m/s at ρ = 0.90. One density profile and one flux cannot determine both coefficients independently. The momentum diffusivity χφ and inward momentum pinch act on angular momentum. They describe different transport from Dₚ and the particle drift.
+
+**Avoid counting the same flow twice.** With the sources and sinks held fixed, changing Dₚ and the drift changes the steady density required to carry the current. Adding a diffusion current to the source-derived J would violate particle balance. The [Stage 3D benchmark](rotation/MOMENTUM_BALANCE.md#stage-3d-particle-transport-audit) evaluates these alternatives separately. The desktop keeps the source-based current.
+
+**Try a controlled comparison.** Enable particle convection, set recycling to 0.5 and both gas and return depths to 0.014 m. Save the result. Raise recycling to 0.9 with the same depths and compare the current at ρ = 0.90 and near the boundary. Restore 0.5 and change only the return depth to 0.05 m. A larger return fraction increases gross throughput. A larger penetration depth changes where ions are born. At the original depth only 0.071% of recycled births are inside ρ = 0.90 in the reduced JET geometry. The desktop preset has its own equilibrium and beam source, so its values can differ from the discharge replay.
+
+**What the comparison establishes.** The two discharges give similar effective diffusivity profiles across much of the core. The inferred currents still require substantially more net particle supply inside ρ = 0.90. Changing recycling alone at the assumed short depth has little effect there. The reduced pellet source mainly affects the outermost region of #96713. The published runs used a Dα-based neutral influx and omitted direct pellet ablation. The source fits are diagnostic examples with substantial parameter trade-offs. Keep the default settings for a baseline comparison and record any assumptions used in a sensitivity test.
+
+### Native 1D and other rotation options
 
 For **Native 1D**, click **Run**. If **Models** is set to **Reduced 0.5D**, Run switches the operating point to **Analytical Miller**. You can also select **Calculated 2D**. HI-FNS builds the steady rotation solution from its equilibrium, thermal profiles and signed beam deposition. The radial axis uses normalized poloidal flux. The R–Z view uses the same solution to evaluate vφ = RΩφ. The radial velocity uses a uniform geometric poloidal angle about the magnetic axis. Positive rotation is co-current. Native rotation quantities appear under **Results → Scalars → Rotation** and on the rotation grids in **Results → Profiles**. **Assumptions** lists the transport settings and source limits, and **References** links to the solver documentation.
 
@@ -71,7 +205,18 @@ For **Parra intrinsic**, set both NBI powers to zero and supply auxiliary heatin
 
 **Native 1D + Parra** adds the zero-edge intrinsic estimate to the Native 1D response on the same solved thermal and equilibrium background. The prescribed edge rotation applies once to the combined result. The radial velocity plot and Results show the two contributions and the total. The R–Z velocity map shows the total, and the torque map shows only enclosed NBI torque. This superposition keeps transport coefficients and the thermal background fixed and does not model feedback from the combined flow. With NBI and edge velocity set to zero, it recovers the Parra profile up to radial sampling.
 
-**Manual v_phi** uses the prescribed bulk toroidal velocity in m/s. **Momentum balance** computes a bulk velocity and net NBI torque using a positive ratio of momentum confinement time to ion energy confinement time. Both models show their scalar results in **Rotation** and **Results → Scalars → Rotation**. Positive velocity is co-current.
+**Manual v_phi** takes the signed mean ⟨vφ⟩ in m/s. Positive values are co-current. In **Rotation**, compare the radial profile with its dashed mean, or select **Mach number**. With profile averaging off, the velocity is uniform. With profiles on, the model uses
+
+```
+⟨X⟩ = ∫ X n_fuel m_ion dV / ∫ n_fuel m_ion dV
+vφ(ρ) = ⟨vφ⟩ Ti(ρ) / ⟨Ti⟩
+```
+
+The thermal fuel density excludes fast ions. The H/D/T mixture is constant across the radius, so its mean ion mass cancels. The volume coordinate uses dV = 2 V ρ dρ. A peaked Ti profile gives an axis speed larger in magnitude than the entered mean. No edge value is imposed. A nonzero mean requires positive mass-weighted Ti.
+
+**Results → Scalars → Rotation** and the scientific export retain the input mean as `rotation.velocity` and report the axis velocity separately. **Results → Profiles** includes the local velocity and Mach number. Mach is undefined where the sound speed vanishes. The 0D operating point, density scans and beam–target reactivity continue to use the prescribed mean. The radial profile is diagnostic and requires no equilibrium switch.
+
+**Momentum balance** computes a bulk velocity and net NBI torque using a positive ratio of momentum confinement time to ion energy confinement time. Both models show their scalar results in **Rotation** and **Results → Scalars → Rotation**. Positive velocity is co-current.
 
 The **Assumptions** buttons and the **References** entries follow the last calculated rotation model. Native 1D and Parra each link to their own source, and the combined model shows both. To arrange external verification, share the [Stage 6 benchmark handoff](rotation/TGYRO.md#files-to-request-from-run-teams).
 
@@ -92,7 +237,7 @@ Use scientific exports for analysis or sharing. **Load and rerun record (JSON)�
 
 ### Particle Balance
 
-Expand **Particle balance diagnostics** at the bottom of the input rail. Set the particle confinement multiplier (0.01–1000, default 2.0) and effective gas temperature in kelvin (positive, default 273.15 K), then press **Run** to include the assumptions in the next solved snapshot. The multiplier acts on the solved electron energy confinement time. Presets and NEW MACHINE reset both fields. [Configuration settings](CONFIGURATION.md#particle-balance-settings)
+Expand **Particle balance diagnostics** at the bottom of the input rail. Set the particle confinement multiplier (0.01–1000, default 2.0) and effective gas temperature in kelvin (positive, default 273.15 K), then press **Run** to include the assumptions in the next solved snapshot. The multiplier acts on the solved electron energy confinement time. It also sets the net particle time for 1D momentum balance when **Particle convection** is enabled. Presets and NEW MACHINE reset both fields. [Configuration settings](CONFIGURATION.md#particle-balance-settings)
 
 In **Results → Particle Balance**, use **Species**, **Beamlines**, **Energy components**, **Reactions** or **Assumptions**. Species rows preserve zero inventories and negative external demand. Positive demand is required fuelling. Negative demand gives the additional isotope removal needed to hold the solved mix. Effective net exhaust includes recycling. Gas-equivalent throughput uses an ideal diatomic conversion and carries no estimate of actual pumping capacity or pump throughput. Select a row for its source, applicability and unavailable-data reason. **Copy table** copies the selected table with its metadata.
 

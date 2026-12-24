@@ -7,7 +7,9 @@ from types import MappingProxyType
 import numpy as np
 
 from hotjass import __version__, physics
-from operating_point_rotation import cumulative_torque, theta_averaged_velocity, toroidal_mach
+from operating_point_rotation import (MomentumBalanceSettings, rotation_radius, rotation_velocity,
+                                      cumulative_torque, manual_rotation_profile, theta_averaged_velocity,
+                                      toroidal_mach)
 from scientific_results import (BeamComponent, Beamline, Coordinate, Grid, IntegrationMeasure,
                                 NumericalMetadata, Quantity, ScanResult, ScientificResult)
 
@@ -298,6 +300,8 @@ def _operating_point(data, op, cfg, delayed, thermal_flags):
         "beta_t": "total reduced pressure / magnetic pressure at R0",
         "beta_t_anisotropic": "purely parallel fast-ion limit total pressure / magnetic pressure at R0",
     }
+    if cfg.rotation_model == "manual":
+        normalization["v_phi_m_s"] = "Prescribed thermal fuel mass mean, weighted by n_fuel m_ion dV"
     for field, id_, units in OP_SCALARS:
         missing = not op.feasible and field not in PARTIAL_OP
         flag, explanation = thermal_flags.get(field, ("not_assessed", None))
@@ -830,7 +834,39 @@ def _rotation_results(data, model, point, settings, solution, error, *, parra):
     combined = parra and settings is not None
     parra = parra and not combined
     source = "Native 1D + Parra fixed-background superposition" if combined else "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
-    if settings is not None:
+    balance = isinstance(settings, MomentumBalanceSettings)
+    reduced = balance and not hasattr(model, "equilibrium")
+    if balance:
+        source = "1D momentum balance with signed local confined-birth torque"
+        if settings.extensions.slip_length_m:
+            edge = solution["samples"][0]["edge_omega_rad_s"] if solution else None
+            data.derived("rotation.edge_angular_velocity", "rad s^-1", edge, "Edge stress with finite slip",
+                         reference_frame=IP_FRAME, reason=error or None)
+        else:
+            data.add("rotation.edge_angular_velocity", "rad s^-1", settings.edge_omega_rad_s,
+                     "Prescribed edge rotation", reference_frame=IP_FRAME)
+        info = solution["momentum_balance"] if solution else {}
+        if settings.diffusivity_m2_s is None:
+            data.add("rotation.confinement_ratio", "1", settings.tau_phi_over_tauEi, "Prescribed τφ / τE,i")
+            data.derived("rotation.confinement_time", "s", info.get("tau_phi_s"), "Confinement ratio × solved τE,i",
+                         reason=error or None)
+            data.derived("rotation.momentum_diffusivity", "m^2 s^-1", info.get("diffusivity_m2_s"),
+                         "Mean diffusivity inferred from the requested excess momentum",
+                         reason=(error or "Zero drive leaves diffusivity undetermined.") if info.get("diffusivity_m2_s") is None else None)
+        else:
+            data.add("rotation.momentum_diffusivity", "m^2 s^-1", settings.diffusivity_m2_s, "Prescribed volume-mean χφ")
+        if info:
+            for key, field, unit in (
+                ("effective_time", "effective_time_s", "s"),
+                ("unit_diffusivity_time", "unit_diffusivity_time_s", "s"),
+                ("thermal_inertia", "inertia_kg_m2", "kg m^2"),
+                ("excess_angular_momentum", "excess_angular_momentum_kg_m2_s", "kg m^2 s^-1"),
+            ):
+                if key == "unit_diffusivity_time" and settings.extensions.active:
+                    continue
+                data.derived(f"rotation.{key}", unit, info[field], source,
+                             reason="No resolvable net drive." if info[field] is None else None)
+    elif settings is not None:
         if settings.edge_er_V_m is None:
             data.add("rotation.edge_angular_velocity", "rad s^-1", settings.edge_omega_rad_s, "Native 1D input",
                      reference_frame=IP_FRAME)
@@ -857,32 +893,36 @@ def _rotation_results(data, model, point, settings, solution, error, *, parra):
     profile_psi = np.r_[psi, 1]
     profile_omega = np.r_[omega, sample["edge_omega_rad_s"]]
     shear_psi = (psi[1:] + psi[:-1]) / 2
+    coord = "Volume fraction ρ²" if reduced else "Normalized poloidal flux"
+    grid = "rotation_volume_fraction" if reduced else "rotation_psi_n"
+    shear_grid = "rotation_shear_volume_fraction" if reduced else "rotation_shear_psi_n"
+    face_grid = grid + "_edges"
     for name, coords, definition in (
-        ("rotation_psi_n", profile_psi, "Normalized poloidal flux at rotation profile samples"),
-        ("rotation_shear_psi_n", shear_psi, "Normalized poloidal flux midway between shell centres"),
+        (grid, profile_psi, coord + " at rotation profile samples"),
+        (shear_grid, shear_psi, coord + " midway between shell centres"),
     ):
         data.grids[name] = _axis(name, coords, "1", definition, source=source)
     data.add("rotation.profile.angular_velocity", "rad s^-1", profile_omega, source,
-             grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME)
-    velocity = theta_averaged_velocity(model.equilibrium, profile_psi, profile_omega)
+             grid_ids=(grid,), reference_frame=IP_FRAME)
+    velocity = rotation_velocity(model, profile_psi, profile_omega)
     data.derived("rotation.profile.theta_averaged_toroidal_velocity", "m s^-1", velocity, source,
-                 grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME,
-                 normalization="Uniform geometric poloidal angle about the magnetic axis")
-    mach = toroidal_mach(model.plasma, point, velocity, model.volume_radius(np.sqrt(profile_psi)))
+                 grid_ids=(grid,), reference_frame=IP_FRAME,
+                 normalization="Constant R0 times Ω" if reduced else "Uniform geometric poloidal angle about the magnetic axis")
+    mach = toroidal_mach(model.plasma, point, velocity, rotation_radius(model, profile_psi))
     mach_source = "Toroidal velocity divided by the isothermal main-ion sound speed"
     data.derived("rotation.profile.toroidal_mach_number", "1", mach, mach_source,
-                 grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME)
+                 grid_ids=(grid,), reference_frame=IP_FRAME)
     finite_mach = mach[np.isfinite(mach)]
     data.derived("rotation.peak_absolute_toroidal_mach_number", "1",
                  np.abs(finite_mach).max() if finite_mach.size else None, mach_source)
     data.derived("rotation.profile.omega_gradient", "rad s^-1", np.diff(omega) / np.diff(psi), source,
-                 grid_ids=("rotation_shear_psi_n",))
+                 grid_ids=(shear_grid,))
     field = solution.get("radial_electric_field")
     if field is not None:
         for name in ("pressure", "toroidal_flow", "poloidal_flow", "total"):
             data.derived(f"rotation.profile.electric_field_{name}", "V m^-1", field[f"{name}_V_m"],
                          "Main-ion force balance at the outboard midplane",
-                         grid_ids=("rotation_psi_n",), reference_frame="positive outward")
+                         grid_ids=(grid,), reference_frame="positive outward")
         data.derived("rotation.beam_torque_power", "W", field["beam_torque_power_W"],
                      "Sum of shell beam torque times angular velocity")
     if combined:
@@ -890,17 +930,65 @@ def _rotation_results(data, model, point, settings, solution, error, *, parra):
         for name in ("beam_response", "intrinsic"):
             data.derived(f"rotation.profile.{name}_toroidal_velocity", "m s^-1",
                          mean_radius * sample[f"{name}_omega_rad_s"], source,
-                         grid_ids=("rotation_psi_n",), reference_frame=IP_FRAME,
-                         normalization="Uniform geometric poloidal angle about the magnetic axis")
+                         grid_ids=(grid,), reference_frame=IP_FRAME,
+                         normalization="Constant R0 times Ω" if reduced else "Uniform geometric poloidal angle about the magnetic axis")
     if parra:
         data.derived("rotation.velocity_axis", "m s^-1", float(model.equilibrium.axis[0] * omega[0]),
                      source, reference_frame=IP_FRAME)
         return
-    data.grids["rotation_psi_n_edges"] = _axis("rotation_psi_n_edges", solution["psi_n_edges"], "1",
-                                               "Normalized poloidal flux at rotation shell faces", source=source)
+    data.grids[face_grid] = _axis(face_grid, solution["psi_n_edges"], "1",
+                                               coord + " at rotation shell faces", source=source)
+    if balance:
+        data.derived("rotation.profile.outward_momentum_flux", "N m", sample["outward_face_momentum_flux_Nm"],
+                     source, grid_ids=(face_grid,), reference_frame=IP_FRAME)
+        if settings.extensions.active:
+            for name, field, unit in (
+                ("diffusive_flux", "outward_face_diffusive_momentum_flux_Nm", "N m"),
+                ("convective_flux", "outward_face_convective_momentum_flux_Nm", "N m"),
+                ("pinch_flux", "outward_face_pinch_momentum_flux_Nm", "N m"),
+                ("enclosed_cx_braking", "enclosed_cx_braking_Nm", "N m"),
+                ("enclosed_exit_torque", "enclosed_exit_torque_Nm", "N m"),
+                ("outward_particle_rate", "outward_face_particle_rate_s", "s^-1"),
+                ("face_diffusivity", "face_diffusivity_m2_s", "m^2 s^-1"),
+                ("face_pinch", "face_pinch_m_s", "m s^-1"),
+            ):
+                data.derived(f"rotation.profile.{name}", unit, sample[field], source,
+                             grid_ids=(face_grid,), reference_frame=IP_FRAME if unit == "N m" else "")
+            shell_grid = grid + "_shells"
+            data.grids[shell_grid] = _axis(shell_grid, psi, "1", coord + " at shell centres", source=source)
+            data.derived("rotation.profile.shell_residual", "N m", solution["steady_shell_budget_residual_Nm"],
+                         "NBI minus CX, exit losses and outward flux difference", grid_ids=(shell_grid,))
+            for name in ("max_residual", "global_residual"):
+                data.derived("rotation." + name, "N m", info[name + "_Nm"], source)
+            for key, value in info["particle_rates"].items():
+                data.derived("rotation.particles." + key[:-2], "s" if key.endswith("time_s") else "s^-1",
+                             value, "Reduced steady thermal particle balance")
     for direction, values in cumulative_torque(solution).items():
         data.derived(f"rotation.profile.cumulative_torque_{direction}", "N m", values, source,
-                     grid_ids=("rotation_psi_n_edges",), reference_frame=IP_FRAME)
+                     grid_ids=(face_grid,), reference_frame=IP_FRAME)
+
+
+def _manual_rotation_results(data, plasma, op, volume, area, surfaces):
+    source = "Prescribed mean times local Ti divided by thermal fuel mass-weighted Ti"
+    try:
+        profile = manual_rotation_profile(plasma, op)
+    except ValueError as exc:
+        data.derived("rotation.profile.toroidal_velocity", "m s^-1", None, source,
+                     dimensions=("plasma_rho",), reason=str(exc), reference_frame=IP_FRAME)
+        return
+    grid = "plasma_rho"
+    if grid not in data.grids:
+        grid = "rotation_rho"
+        data.grids[grid] = _radial_axis(grid, profile.rho, volume, area, "Flat 0D balance", surfaces)
+    data.derived("rotation.mass_weighted_ion_temperature", "keV", profile.mean_ti_keV,
+                 "Thermal fuel mass-weighted ion temperature for manual rotation")
+    data.derived("rotation.velocity_axis", "m s^-1", profile.velocity_m_s[0], source,
+                 reference_frame=IP_FRAME)
+    data.derived("rotation.profile.toroidal_velocity", "m s^-1", profile.velocity_m_s, source,
+                 grid_ids=(grid,), reference_frame=IP_FRAME, normalization="Thermal fuel mass mean = rotation.velocity")
+    data.derived("rotation.profile.toroidal_mach_number", "1", profile.mach,
+                 "Local toroidal velocity divided by the local isothermal main-ion sound speed",
+                 grid_ids=(grid,), reference_frame=IP_FRAME)
 
 
 def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None, provenance=None,
@@ -967,6 +1055,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
                      toroidal_mach(model.plasma, op, op.v_phi_m_s),
                      "Bulk toroidal velocity divided by the isothermal main-ion sound speed",
                      reference_frame=IP_FRAME)
+        if cfg.rotation_model == "manual":
+            _manual_rotation_results(data, model.plasma, op, volume, area, surfaces)
     _profiles(data, op, cfg, delayed, thermal_flag)
     _plasma_and_balance(data, op, cfg, model.plasma, volume, thermal_flag, surfaces,
                         prescribed=prescribed_thermal)
@@ -984,7 +1074,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         infeasible_reason=op.infeasible_reason, applicability=thermal_flag[0], applicability_reason=thermal_flag[1],
         effective_inputs=_freeze({
             "plasma": asdict(model.plasma), "tokamak": asdict(cfg), "operating_density_m3": op.ne0_m3,
-            **({"native_rotation": asdict(rotation_settings)} if rotation_settings is not None else {}),
+            **({"balance_1d": asdict(rotation_settings)} if isinstance(rotation_settings, MomentumBalanceSettings)
+               else {"native_rotation": asdict(rotation_settings)} if rotation_settings is not None else {}),
             "beamlines": [asdict(beam) for beam in model.beams],
             "beam_components": [asdict(beam) for _, beam in components],
         }),
@@ -999,7 +1090,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "prompt_orbit": cfg.orbit_model if cfg.enable_orbit_loss else "off",
             "orbit_loss_deposition": cfg.orbit_loss_deposition, "delayed_orbit": "pitch_scattering" if delayed else "off",
             "charge_exchange": cfg.cx_model,
-            "rotation": ("native_1d_parra" if parra_rotation and rotation_settings is not None else
+            "rotation": (rotation_settings.mode if isinstance(rotation_settings, MomentumBalanceSettings) else
+                         "native_1d_parra" if parra_rotation and rotation_settings is not None else
                          "parra_intrinsic" if parra_rotation else
                          "native_1d" if rotation_settings is not None else cfg.rotation_model),
             "alpha_feedback": cfg.enable_alpha_heating, "electron_ion_exchange": cfg.enable_equipartition,

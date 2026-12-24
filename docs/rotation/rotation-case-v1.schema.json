@@ -16,6 +16,7 @@
         "kind": {"enum": ["synthetic", "shot_replay", "design"]},
         "background_source": {"$ref": "#/$defs/text"},
         "torque_source": {"$ref": "#/$defs/text"},
+        "convection_source": {"$ref": "#/$defs/text"},
         "beam_configuration_id": {"$ref": "#/$defs/text"}
       }
     },
@@ -99,6 +100,7 @@
               }
             }
           },
+          "outward_face_convective_momentum_flux_Nm": {"$ref": "#/$defs/vector"},
           "edge_omega_rad_s": {"type": "number"}
         }
       }

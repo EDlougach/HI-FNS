@@ -11,7 +11,8 @@ import numpy as np
 from jsonschema.exceptions import ValidationError
 
 from rotation_case import read_case
-from rotation_transport import main, solve_rotation
+from rotation_extensions import BalanceExtensions, BalanceInputs
+from rotation_transport import main, solve_momentum_balance, solve_rotation
 
 
 FIXTURE = Path(__file__).with_name("examples") / "rotation-synthetic-case-v1.json"
@@ -53,6 +54,109 @@ def cylinder(edges, torque_density=0.016, diffusivity=1.0, edge_omega=17.0):
 
 
 class RotationTransportTest(unittest.TestCase):
+    def test_tau_inversion_matches_cylinder_and_explicit_diffusion(self):
+        for sign in (-1, 1):
+            case, exact = cylinder(np.linspace(0, 1, 37)**1.8, sign * .016, 2.5, 3000.)
+            original = copy.deepcopy(case)
+            tau = .5**2 / (8 * 2.5)
+            solution = solve_momentum_balance(case, tau_phi_s=tau)
+            info = solution["momentum_balance"]
+            self.assertAlmostEqual(info["diffusivity_m2_s"], 2.5)
+            self.assertAlmostEqual(info["effective_time_s"], tau)
+            self.assertEqual(case, original)
+            for result in (solution, solve_momentum_balance(case)):
+                row = result["samples"][0]
+                np.testing.assert_allclose(row["omega_rad_s"], exact)
+                self.assertAlmostEqual(row["total_thermal_torque_Nm"], row["outward_face_momentum_flux_Nm"][-1])
+                np.testing.assert_allclose(result["steady_shell_budget_residual_Nm"], 0., atol=2e-12)
+
+    def test_confinement_needs_identifiable_drive_and_pure_diffusion(self):
+        case, _ = cylinder([0., .5, 1.], 0.)
+        zero = solve_momentum_balance(case, tau_phi_s=.5)
+        self.assertIsNone(zero["momentum_balance"]["diffusivity_m2_s"])
+        np.testing.assert_allclose(zero["samples"][0]["omega_rad_s"], 17.)
+        sample = case["samples"][0]
+        for negative in (-1., -1.0000001, -1.1):
+            sample["beam_sources"]["nbi1.full"]["thermal_torque_Nm"] = [1., 0.]
+            sample["beam_sources"]["nbi2.full"]["thermal_torque_Nm"] = [0., negative]
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                solve_momentum_balance(case, tau_phi_s=.2)
+            self.assertTrue(np.isfinite(solve_momentum_balance(case)["samples"][0]["omega_rad_s"]).all())
+        for invalid in (0., -1., float("nan")):
+            with self.assertRaises(ValueError):
+                solve_momentum_balance(case, tau_phi_s=invalid)
+        case["transport"]["face_pinch_m_s"][-1] = .1
+        with self.assertRaisesRegex(ValueError, "without pinch"):
+            solve_momentum_balance(case, tau_phi_s=.2)
+
+    def test_extended_balance_reverses_sign_and_recovers_diffusion(self):
+        edges = np.linspace(0., 1., 49)**1.5
+        inputs = BalanceInputs(1., .5, 3.32e-27, .5, np.zeros(len(edges) - 1))
+        settings = BalanceExtensions(particle_convection=True, recycling=.45, layer_fraction=.25,
+                                     slip_length_m=.02, cx_edge_rate_s=10., pinch_multiplier=.1)
+        profiles = []
+        for sign in (-1., 1.):
+            case, exact = cylinder(edges, sign * .016, edge_omega=0.)
+            row = solve_momentum_balance(case, extensions=BalanceExtensions(), inputs=inputs)["samples"][0]
+            np.testing.assert_allclose(row["omega_rad_s"], exact)
+            result = solve_momentum_balance(case, extensions=settings, inputs=inputs)
+            profiles.append(np.array(result["samples"][0]["omega_rad_s"]))
+            self.assertGreater(sign * result["samples"][0]["enclosed_cx_braking_Nm"][-1], 0.)
+            self.assertLess(abs(result["momentum_balance"]["global_residual_Nm"]), 1e-10)
+        np.testing.assert_allclose(profiles[0], -profiles[1])
+
+    def test_pinch_peak_moves_without_boundary_loss(self):
+        case, _ = cylinder(np.linspace(0., 1., 101)**2, edge_omega=0.)
+        inputs = BalanceInputs(1., .5, 3.32e-27)
+        for peak in (.6, .85):
+            settings = BalanceExtensions(pinch_multiplier=.2, pinch_peak_rho=peak)
+            result = solve_momentum_balance(case, extensions=settings, inputs=inputs)
+            row = result["samples"][0]
+            self.assertEqual(np.argmin(row["face_pinch_m_s"]), round(100 * peak))
+            self.assertAlmostEqual(min(row["face_pinch_m_s"]), -1.)
+            self.assertEqual(row["outward_face_pinch_momentum_flux_Nm"][-1], 0.)
+            self.assertLess(abs(result["momentum_balance"]["global_residual_Nm"]), 1e-10)
+        for peak in (.25, .95):
+            with self.assertRaisesRegex(ValueError, "Pinch peak"):
+                BalanceExtensions(pinch_multiplier=.2, pinch_peak_rho=peak)
+
+    def test_extended_balance_rejects_inconsistent_inputs(self):
+        with self.assertRaisesRegex(ValueError, "Recycling"):
+            BalanceExtensions(particle_convection=True, recycling=1.)
+        with self.assertRaisesRegex(ValueError, "one thermal CX"):
+            BalanceExtensions(cx_braking_Nm=1., cx_edge_rate_s=1.)
+        case, _ = cylinder([0., .5, 1.], edge_omega=0.)
+        inputs = BalanceInputs(1., .5, 3.32e-27, .5, np.full(2, 1.e25))
+        with self.assertRaisesRegex(ValueError, "exceeds net exhaust"):
+            solve_momentum_balance(case, extensions=BalanceExtensions(particle_convection=True), inputs=inputs)
+        with self.assertRaisesRegex(ValueError, "bracketed"):
+            solve_momentum_balance(case, tau_phi_s=.5, extensions=BalanceExtensions(cx_braking_Nm=1.),
+                                   inputs=inputs)
+
+    def test_prescribed_face_convection_steady_and_transient_budgets(self):
+        key = "outward_face_convective_momentum_flux_Nm"
+        case, _ = cylinder([0, 0.25, 1.0], torque_density=0)
+        case["samples"][0][key] = [0.0, 0.001, 0.003]
+        result = solve_rotation(case)
+        np.testing.assert_allclose(result["samples"][0]["outward_face_momentum_flux_Nm"], 0, atol=1e-15)
+        np.testing.assert_allclose(result["steady_shell_budget_residual_Nm"], 0, atol=1e-15)
+
+        case["samples"][0]["edge_omega_rad_s"] = 0.0
+        case["transport"]["face_diffusivity_m2_s"] = [0.0]*3
+        sample = copy.deepcopy(case["samples"][0])
+        sample[key] = [0.0, -0.002, 0.005]
+        sample["time_s"] = 2.0
+        case["samples"].append(sample)
+        result = solve_rotation(case, max_step_s=0.27)
+        impulse = np.add(case["samples"][0][key], sample[key])
+        budget = result["intervals"][0]
+        np.testing.assert_allclose(budget["outward_face_convective_impulse_Nm_s"], impulse)
+        np.testing.assert_allclose(budget["shell_momentum_change_kg_m2_s"], -np.diff(impulse))
+        np.testing.assert_allclose(budget["shell_budget_residual_Nm_s"], 0, atol=1e-15)
+        case["samples"][1][key][0] = 1
+        with self.assertRaisesRegex(ValueError, "zero flux at the axis"):
+            solve_rotation(case)
+
     def test_manufactured_steady_diffusion_on_nonuniform_grids_and_both_signs(self):
         for intervals in (1, 8, 24):
             for source in (0.016, -0.016):

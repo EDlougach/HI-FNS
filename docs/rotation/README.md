@@ -2,6 +2,8 @@
 
 Rotation R1 solves steady and transient 1D toroidal angular momentum from an R0 case with prescribed equilibrium metrics, thermal profiles and signed beam torque. The existing profile-case, operating-point and desktop workflows continue to use their current rotation settings.
 
+[Steady momentum balance and JET replay](MOMENTUM_BALANCE.md) · [Illustrated transport guide](HI-FNS_Stage_3_Rotation_Guide_and_JET.pdf) · [JET particle transport study](HI-FNS_Stage_3D_JET_particle_transport.pdf)
+
 ## Run or validate a case
 
 The headless commands use NumPy and `jsonschema`. In an existing HI-FNS virtual environment, NumPy is already installed. Install `jsonschema` in the same environment as the headless commands.
@@ -30,6 +32,8 @@ python3 -m unittest benchmarks.rotation_r0_acceptance benchmarks.rotation_r1_acc
 - One time sample requests a steady solve. Multiple samples request conservative backward Euler. Transport and the prescribed density and boundary are evaluated at the end of each substep. The solver integrates held or linear beam torque over each substep, so a held-source jump at a sample boundary affects the following interval. It uses 20 substeps per interval by default. Give `--max-step-s` to set the maximum time step and repeat with a smaller bound to check convergence.
 - The result records angular velocity, shell and total angular momentum, per-component thermal torque and outward face flux at input sample times. Each transient interval records its applied torque impulse, face impulse and momentum change, with shell and global residuals. A steady result reports the shell difference between applied torque and net outward flux. A prescribed edge value applies at the last face. The last reported shell velocity is at the adjacent shell centre.
 - External simulations provide the source and the geometry for experimental replay. The R1 numerical benchmarks use synthetic inputs. R2 imports these NUBEAM torque sources. Rotation validation against measured shots is a later stage.
+
+A sample may supply `outward_face_convective_momentum_flux_Nm` on the shell faces, including zero at the magnetic axis. This signed, prescribed angular momentum flux is added to the diffusion and pinch fluxes. Its divergence removes momentum from each shell. An omitted field means zero. The transient solver integrates this flux linearly in time and reports its impulse separately from the total face impulse. For a TRANSP replay, integrate the signed `MCONV` density over shell volumes and conservatively remap the resulting shell divergence before constructing cumulative face flux. A replay using interpretive convection inherits the archived rotation information.
 
 ## Verification references
 

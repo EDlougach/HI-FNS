@@ -33,6 +33,9 @@ docs/examples/*
 !docs/rotation/
 docs/rotation/*
 !docs/rotation/README.md
+!docs/rotation/MOMENTUM_BALANCE.md
+!docs/rotation/HI-FNS_Stage_3_Rotation_Guide_and_JET.pdf
+!docs/rotation/HI-FNS_Stage_3D_JET_particle_transport.pdf
 !docs/rotation/BENCHMARKS.md
 !docs/rotation/NUBEAM.md
 !docs/rotation/FULL_ORBIT.md

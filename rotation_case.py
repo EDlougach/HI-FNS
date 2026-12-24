@@ -112,6 +112,12 @@ def validate_case(case):
     for index, sample in enumerate(samples):
         path = f"$.samples[{index}]"
         _check_lengths(sample["background"], shell_count, f"{path}.background")
+        key = "outward_face_convective_momentum_flux_Nm"
+        if key in sample:
+            convection = sample[key]
+            _check_lengths({key: convection}, len(edges), path)
+            if convection[0] != 0:
+                raise ValueError(f"{path}.{key}: expected zero flux at the axis")
         sources = sample["beam_sources"]
         if sources.keys() != component_ids:
             missing = sorted(component_ids - sources.keys())

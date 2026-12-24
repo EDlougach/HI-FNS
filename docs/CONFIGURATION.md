@@ -12,9 +12,30 @@ Use **Save input config** and **Load input config** in **Presets**. Version 1 st
 
 The root requires `type` equal to `"HI-FNS machine configuration"`, integer `schema_version` equal to `1`, a non-empty single-line `machine_name`, and the `units`, `inputs`, and `controls` objects. Optional `original_preset` identifies the source preset and can be null. The required input groups are `plasma`, `models`, `beam0` (NBI-1), `beam1` (NBI-2), and `aux`. The optional `rotation` group stores `diffusivity_m2_s`, `pinch_m_s`, and `edge_omega_rad_s`. An omitted group uses 1 m²/s diffusivity, zero pinch, and zero edge angular rotation.
 
+Use `controls.rotation_model = balance_1d_tau` with a positive `inputs.models.tau_phi_over_tauEi` (default 1), or `balance_1d_chi` with positive `inputs.rotation.diffusivity_m2_s`. Both use `inputs.rotation.edge_omega_rad_s` unless slip is active. The Native 1D pinch speed and electric field are inactive in these two modes. HOT-JASS export uses Off with a warning for these desktop models.
+
+The optional boolean `controls.particle_convection` defaults to false. The optional `inputs.momentum` block accepts any subset of the following numeric fields. Missing fields take the listed defaults. With these defaults, both closure modes use pure diffusion. See the [transport equations and limitations](USER_GUIDE.md#1d-momentum-balance).
+
+| Field | Default | Meaning |
+|---|---:|---|
+| `chi_edge_over_core` | 1 | Positive edge/core ratio at fixed volume mean |
+| `pinch_multiplier` | 0 | Nonnegative inward pinch multiplier |
+| `pinch_peak_rho` | 0.85 | Volume radius of peak pinch number, strictly between 0.25 and 0.95 |
+| `slip_length_m` | 0 | Positive m replaces the prescribed edge speed with a slip law |
+| `cx_braking_Nm`, `cx_edge_rate_s` | 0 | Signed thermal braking in N·m or nonnegative edge drag in s⁻¹. At most one can be nonzero |
+| `cx_depth_m` | 0.03 | Thermal CX depth in m |
+| `recycling` | 0 | Fraction returning inside the boundary, 0 ≤ ℛ < 1 |
+| `gas_depth_m`, `return_depth_m` | 0.014 | Gas and return penetration in m |
+| `pellet_fraction`, `layer_fraction` | 0 | Fractions in [0, 1] of external non-beam fuel and gross departures respectively |
+| `layer_depth_m` | 0.03 | Distributed exit depth in m |
+
+Active depths must be positive. Particle convection uses `diagnostics.particle_balance.confinement_multiplier` times the electron energy time. Native run records store the active model settings under `balance_1d.extensions`. Omission selects pure diffusion. Inactive rail edits are preserved by native input configurations.
+
+For `rotation_model = manual`, `inputs.models.manual_v_phi_m_s` is the signed thermal fuel mass-weighted mean in m/s. Existing files keep their numerical input. The local velocity follows the ion temperature profile and is reconstructed at run time.
+
 Keep the `units` object exactly as exported. Use m for geometry and beam dimensions, m⁻³ for densities, signed T and MA for field and current, MW for power, keV for beam energy, percentages for beam energy shares, degrees for tilt, s for confinement times, and m/s for rotation velocity. Fuel and heating fractions are dimensionless on a 0–1 scale.
 
-Every input key within a supplied group is present. Use JSON `null` for explicitly blank entries. The draft demonstrates this for required geometry, density, and confinement inputs. Inactive model parameters persist, including blanks. The schema describes structural validity. HI-FNS also checks supplied active values and relationships such as radius ordering and power partition. A structurally valid draft can still require inputs before it can solve.
+The exporter writes complete groups when present. Use JSON `null` for explicitly blank entries. The draft demonstrates this for required geometry, density, and confinement inputs. Inactive model parameters persist, including blanks. The schema describes structural validity. HI-FNS also checks supplied active values and relationships such as radius ordering and power partition. A structurally valid draft can still require inputs before it can solve.
 
 ## Model identifiers
 
@@ -23,7 +44,7 @@ Every input key within a supplied group is present. Use JSON `null` for explicit
 | `confinement` | Matched electron/ion pair drawn from `fixed`, `kaye_nstx_lmode`, `kaye_nstx_hmode`, or `iter98y2` |
 | `orbit_model` | `large_aspect`, `st_meanshift`, `st_pitch`, `st_pphi` |
 | `cx_model` | `manual_fraction`, `manual_n0`, `penetration` |
-| `rotation_model` | `off`, `manual`, `momentum_balance`, `native_1d` |
+| `rotation_model` | `off`, `manual`, `momentum_balance`, `balance_1d_tau`, `balance_1d_chi`, `native_1d`, `parra_intrinsic`, `native_1d_parra` |
 | `beam0_shine_through`, `beam1_shine_through` | `riviere`, `janev_suzuki`, `suzuki`, `manual` |
 | Beam direction and switches | `beam0_co_current`, `beam1_co_current`, and the model toggles are JSON booleans. True direction means co-current relative to Iₚ. |
 

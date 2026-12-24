@@ -1,5 +1,6 @@
-"""Build the native rotation case from a solved desktop operating point."""
+"""Build rotation profiles from a solved desktop operating point."""
 
+import copy
 from dataclasses import dataclass
 
 import numpy as np
@@ -7,7 +8,8 @@ from scipy.constants import elementary_charge
 from scipy.interpolate import PchipInterpolator
 from hotjass import physics
 
-from rotation_transport import solve_rotation
+from rotation_extensions import BalanceExtensions, BalanceInputs
+from rotation_transport import solve_momentum_balance, solve_rotation
 
 
 @dataclass(frozen=True)
@@ -17,6 +19,65 @@ class NativeRotationSettings:
     edge_omega_rad_s: float = 0.0
     edge_er_V_m: float | None = None
     poloidal_velocity_m_s: float = 0.0
+
+
+@dataclass(frozen=True)
+class MomentumBalanceSettings:
+    """Choose one closure for the volume-mean momentum diffusivity."""
+    tau_phi_over_tauEi: float | None = 1.0
+    diffusivity_m2_s: float | None = None
+    edge_omega_rad_s: float = 0.0
+    extensions: BalanceExtensions = BalanceExtensions()
+
+    def __post_init__(self):
+        if isinstance(self.extensions, dict):
+            object.__setattr__(self, "extensions", BalanceExtensions(**self.extensions))
+        if not isinstance(self.extensions, BalanceExtensions):
+            raise ValueError("Invalid momentum transport settings.")
+        if self.extensions.slip_length_m and self.edge_omega_rad_s:
+            raise ValueError("Slip determines the edge rotation. Set prescribed rotation to zero.")
+        if (self.tau_phi_over_tauEi is None) == (self.diffusivity_m2_s is None):
+            raise ValueError("Select either a confinement ratio or an explicit momentum diffusivity.")
+        for value in (self.tau_phi_over_tauEi, self.diffusivity_m2_s, self.edge_omega_rad_s):
+            if value is not None and (type(value) not in (int, float) or not np.isfinite(value)):
+                raise ValueError("Momentum balance inputs must be finite numbers.")
+        if self.edge_omega_rad_s is None or any(v is not None and v <= 0 for v in
+                                                (self.tau_phi_over_tauEi, self.diffusivity_m2_s)):
+            raise ValueError("Specify an edge rotation and a positive confinement ratio or diffusivity.")
+
+    @property
+    def mode(self):
+        return "balance_1d_tau" if self.diffusivity_m2_s is None else "balance_1d_chi"
+
+
+def reduced_rotation_geometry(major_radius, minor_radius, elongation, volume, rho):
+    """Self-similar ellipses at constant lever arm R0, x = V/Vtot = rho²."""
+    x = np.square(rho)
+    # <|grad x|²> = 2 x (1 + kappa^-2) / a². By coarea, the
+    # diffusive face metric is Vtot R0² times this surface average.
+    factor = volume * major_radius**2
+    diffusion = factor * 2 * x * (1 + elongation**-2) / minor_radius**2
+    theta = np.arange(128) * (2 * np.pi / 128)
+    gradient = np.hypot(np.cos(theta), np.sin(theta) / elongation).mean()
+    return {
+        "id": "reduced_0.5D",
+        "psi_n_edges": x.tolist(),
+        "shell_volume_m3": (volume * np.diff(x)).tolist(),
+        "shell_mean_R2_m2": [major_radius**2] * (len(x) - 1),
+        "face_diffusion_geometry_m3": diffusion.tolist(),
+        "face_advection_geometry_m4": (factor * 2 * np.sqrt(x) * gradient / minor_radius).tolist(),
+    }
+
+
+def rotation_radius(model, psi):
+    rho = np.sqrt(psi)
+    return model.volume_radius(rho) if hasattr(model, "equilibrium") else rho
+
+
+def rotation_velocity(model, psi, omega):
+    if hasattr(model, "equilibrium"):
+        return theta_averaged_velocity(model.equilibrium, psi, omega)
+    return model.plasma.major_radius * np.asarray(omega)
 
 
 def _signed_flux_span(equilibrium):
@@ -140,8 +201,54 @@ def toroidal_mach(plasma, point, velocity_m_s, volume_rho=None):
     return np.asarray(velocity_m_s) / sound_speed
 
 
+@dataclass(frozen=True)
+class ManualRotationProfile:
+    rho: np.ndarray
+    velocity_m_s: np.ndarray
+    mach: np.ndarray
+    mean_ti_keV: float
+
+
+def manual_rotation_profile(plasma, point):
+    """Scale Ti to the signed thermal-fuel mass mean on the volume-radius grid.
+
+    The H/D/T fractions are radially constant. n_fuel already excludes fast
+    ions. Use the same nodal volume quadrature as the thermal balance.
+    """
+    if not point.feasible:
+        raise ValueError("Manual rotation requires a feasible operating point.")
+    mean = float(point.v_phi_m_s)
+    if not np.isfinite(mean):
+        raise ValueError("The prescribed mean toroidal velocity must be finite.")
+    if len(point.rho_profile):
+        rho = np.asarray(point.rho_profile, dtype=float)
+        ti = np.asarray(point.Ti_profile_keV, dtype=float)
+        density = np.asarray(point.n_fuel_profile_m3, dtype=float)
+        if (rho.ndim != 1 or len(rho) < 2 or ti.shape != rho.shape or density.shape != rho.shape
+                or rho[0] != 0 or rho[-1] != 1 or not np.all(np.diff(rho) > 0)
+                or not np.isfinite(ti).all() or not np.isfinite(density).all()
+                or np.any(ti < 0) or np.any(density < 0)):
+            raise ValueError("Manual rotation needs aligned, nonnegative thermal profiles from axis to edge.")
+        mass_density = density * _main_ion_mass(plasma)
+        mass = physics.profile_volume_average(mass_density, rho)
+        if not np.isfinite(mass) or mass <= 0:
+            raise ValueError("Manual rotation requires positive thermal fuel mass.")
+        mean_ti = physics.profile_volume_average(mass_density * ti, rho) / mass
+    elif not plasma.profile_averaging:
+        # The 0D balance has flat temperatures and no plasma profile grid.
+        rho = np.array([0., 1.])
+        mean_ti = point.Ti_keV
+        ti = np.full_like(rho, mean_ti)
+    else:
+        raise ValueError("Manual rotation needs the solved ion temperature and thermal fuel profiles.")
+    if not np.isfinite(mean_ti) or mean_ti < 0 or (mean_ti == 0 and mean != 0):
+        raise ValueError("A nonzero manual velocity requires positive mass-weighted ion temperature.")
+    velocity = mean * (ti / mean_ti) if mean else np.zeros_like(rho)
+    return ManualRotationProfile(rho, velocity, toroidal_mach(plasma, point, velocity, rho), mean_ti)
+
+
 def _background(model, point, psi):
-    rho = model.volume_radius(np.sqrt((psi[:-1] + psi[1:]) / 2))
+    rho = rotation_radius(model, (psi[:-1] + psi[1:]) / 2)
     mean_mass = _main_ion_mass(model.plasma)
     density = np.asarray(point.n_fuel_profile_m3) * mean_mass
     profiles = {
@@ -165,13 +272,14 @@ def _background(model, point, psi):
     return background
 
 
-def _beam_sources(model, point, psi):
+def _beam_sources(model, point, psi, *, convection=False):
     """Allocate the signed injected angular momentum of confined births locally."""
     radial = np.asarray(point.deposition_rho)
     births = np.asarray(point.beam_birth_profiles_m3s)
     components = tuple(model.beam_components())
-    edges = model.volume_radius(np.sqrt(psi))
+    edges = rotation_radius(model, psi)
     metadata, sources = [], {}
+    surviving = np.zeros(len(psi) - 1)
     for i, (line, beam) in enumerate(components):
         identifier = f"nbi{line + 1}.component{i + 1}"
         metadata.append(dict(id=identifier, beamline_id=f"nbi{line + 1}", species=beam.species,
@@ -184,52 +292,73 @@ def _beam_sources(model, point, psi):
             rate = 2 * model.plasma_volume() * radial * births[i]
             enclosed = np.r_[0, np.cumsum((rate[:-1] + rate[1:]) * np.diff(radial) / 2)]
             birth_rate = np.diff(np.interp(edges, radial, enclosed))
+            if convection:
+                # Use the particle ledger for the rate. The radial birth profile
+                # supplies only the shape, even for a beam with zero tangency.
+                supply = (beam.power_MW * 1e6 / (beam.beam_energy_keV * 1e3 * physics.E_CHARGE)
+                          * point.f_capture[i] * (1 - point.f_orbit_loss[i])
+                          * (1 - point.cx_f_particle[i]))
+                if len(point.f_delayed_loss_N):
+                    supply *= 1 - point.f_delayed_loss_N[i]
+                if supply > 0:
+                    if birth_rate.sum() <= 0:
+                        raise ValueError("Confined beam particles have no radial deposition profile.")
+                    surviving += supply * birth_rate / birth_rate.sum()
             angular_momentum = (physics.beam_mass_kg(beam.species) * physics.beam_velocity(beam.beam_energy_keV, beam.species)
                                 * (model.plasma.major_radius if beam.tangent_R_m is None else beam.tangent_R_m) * np.cos(np.radians(beam.vertical_angle_deg)))
             torque = birth_rate * angular_momentum * (1 if beam.co_current else -1)
         sources[identifier] = dict(injected_power_MW=beam.power_MW, thermal_torque_Nm=torque.tolist())
-    return metadata, sources
+    return metadata, sources, surviving
 
 
-def solve_operating_point_rotation(model, point, settings):
+def solve_operating_point_rotation(model, point, settings, *, particle_confinement_multiplier=2.0):
     if not point.feasible:
         raise ValueError("Rotation requires a feasible operating point.")
-    if not hasattr(model, "equilibrium"):
+    balance = isinstance(settings, MomentumBalanceSettings)
+    resolved = hasattr(model, "equilibrium")
+    if resolved:
+        grid = geometry(model)
+    elif balance:
+        p = model.plasma
+        rho = point.rho_profile if len(point.rho_profile) else np.linspace(0., 1., 121)
+        grid = reduced_rotation_geometry(p.major_radius, p.minor_radius, p.elongation, model.plasma_volume(), rho)
+    else:
         raise ValueError("Select Analytical Miller or Calculated 2D for Native 1D rotation.")
-    grid = geometry(model)
     psi = np.asarray(grid["psi_n_edges"])
     edge = settings.edge_omega_rad_s
     fields, field_error = None, ""
-    try:
-        profile_psi = np.r_[(psi[:-1] + psi[1:]) / 2.0, 1.0]
-        fields = _force_balance_terms(model, point, profile_psi, settings.poloidal_velocity_m_s)
-        if not all(np.isfinite(values).all() for values in fields.values()):
-            raise ValueError("The pressure or magnetic geometry is undefined on the force-balance grid.")
-        if settings.edge_er_V_m is not None:
-            factor = fields["toroidal_coefficient_V_s_m"][-1]
-            if abs(factor) < 1e-9:
-                raise ValueError("The outboard edge poloidal field is too small to infer rotation.")
-            edge = (settings.edge_er_V_m - fields["pressure_V_m"][-1] -
-                    fields["poloidal_flow_V_m"][-1]) / factor
-    except (ValueError, ArithmeticError) as exc:
-        if settings.edge_er_V_m is not None:
-            raise ValueError(f"Electric-field boundary unavailable: {exc}") from exc
-        fields, field_error = None, str(exc)
-    beams, sources = _beam_sources(model, point, psi)
+    if resolved:
+        try:
+            profile_psi = np.r_[(psi[:-1] + psi[1:]) / 2.0, 1.0]
+            fields = _force_balance_terms(model, point, profile_psi, 0.0 if balance else settings.poloidal_velocity_m_s)
+            if not all(np.isfinite(values).all() for values in fields.values()):
+                raise ValueError("The pressure or magnetic geometry is undefined on the force-balance grid.")
+            if not balance and settings.edge_er_V_m is not None:
+                factor = fields["toroidal_coefficient_V_s_m"][-1]
+                if abs(factor) < 1e-9:
+                    raise ValueError("The outboard edge poloidal field is too small to infer rotation.")
+                edge = (settings.edge_er_V_m - fields["pressure_V_m"][-1] -
+                        fields["poloidal_flow_V_m"][-1]) / factor
+        except (ValueError, ArithmeticError) as exc:
+            if not balance and settings.edge_er_V_m is not None:
+                raise ValueError(f"Electric-field boundary unavailable: {exc}") from exc
+            fields, field_error = None, str(exc)
+    convection = balance and settings.extensions.particle_convection
+    beams, sources, surviving = _beam_sources(model, point, psi, convection=convection)
     case = {
         "format": "hi-fns-rotation-case",
         "schema_version": 1,
         "case_id": "desktop-operating-point",
         "provenance": {
             "kind": "design",
-            "background_source": "HI-FNS solved thermal profiles and resolved equilibrium",
+            "background_source": "HI-FNS solved thermal profiles on " + grid["id"],
             "torque_source": "Reduced local confined-birth torque",
         },
         "equilibrium": grid,
         "beam_components": beams,
         "transport": {
-            "face_diffusivity_m2_s": [settings.diffusivity_m2_s] * len(psi),
-            "face_pinch_m_s": [settings.pinch_m_s] * len(psi),
+            "face_diffusivity_m2_s": [1.0 if settings.diffusivity_m2_s is None else settings.diffusivity_m2_s] * len(psi),
+            "face_pinch_m_s": [0.0 if balance else settings.pinch_m_s] * len(psi),
         },
         "initial_omega_rad_s": [0.0] * (len(psi) - 1),
         "torque_interpolation": "previous",
@@ -239,7 +368,22 @@ def solve_operating_point_rotation(model, point, settings):
     from jsonschema.exceptions import ValidationError
 
     try:
-        solution = solve_rotation(case)
+        if balance:
+            ratio = settings.tau_phi_over_tauEi
+            tau = None if ratio is None else float(point.tau_Ei_s * ratio)
+            inputs = None
+            if settings.extensions.active:
+                mass = _main_ion_mass(model.plasma)
+                edge_density = point.n_fuel_profile_m3[-1] if len(point.rho_profile) else point.n_thermal_m3
+                inputs = BalanceInputs(
+                    model.plasma.major_radius, model.plasma.minor_radius, mass,
+                    particle_time_s=particle_confinement_multiplier * point.tau_E_s if convection else None,
+                    beam_births_s=surviving, edge_mass_density_kg_m3=mass * edge_density if edge_density > 0 else None,
+                )
+            solution = solve_momentum_balance(case, tau_phi_s=tau, extensions=settings.extensions, inputs=inputs)
+            solution["momentum_balance"]["coordinate"] = "psi_n" if resolved else "volume_fraction"
+        else:
+            solution = solve_rotation(case)
     except ValidationError as exc:
         raise ValueError(f"Native rotation input {exc.json_path}: {exc.message}") from exc
 
@@ -324,20 +468,45 @@ def _parra_profile(model, point, psi):
     return velocity / mean_radius, ti
 
 
+def _add_intrinsic_offset(solution, offsets):
+    for sample, intrinsic in zip(solution["samples"], offsets):
+        response = np.r_[sample["omega_rad_s"], sample["edge_omega_rad_s"]]
+        sample["omega_rad_s"] = (response[:-1] + intrinsic).tolist()
+        for key in ("shell_angular_momentum_kg_m2_s", "total_angular_momentum_kg_m2_s",
+                    "outward_face_momentum_flux_Nm"):
+            sample[f"beam_response_{key}"] = sample.pop(key)
+        sample["beam_response_omega_rad_s"] = response.tolist()
+        sample["intrinsic_omega_rad_s"] = np.r_[intrinsic, 0.0].tolist()
+    if solution["mode"] == "steady":
+        solution["beam_response_steady_shell_budget_residual_Nm"] = solution.pop("steady_shell_budget_residual_Nm")
+    else:
+        solution["beam_response_intervals"] = solution.pop("intervals")
+    solution["provenance"] = dict(solution["provenance"],
+                                  rotation_model="Native 1D with a Parra intrinsic offset on the same background")
+    return solution
+
+
 def solve_combined_rotation(model, point, settings):
-    """Superpose the zero-edge intrinsic offset and the Native 1D response."""
+    """Superpose the zero-edge intrinsic offset and the steady Native 1D response."""
     solution = solve_operating_point_rotation(model, point, settings)
     psi = np.r_[solution["psi_n_centres"], 1.0]
     intrinsic, _ = _parra_profile(model, point, psi)
-    sample = solution["samples"][0]
-    beam = np.r_[sample["omega_rad_s"], sample["edge_omega_rad_s"]]
-    sample["omega_rad_s"] = (beam[:-1] + intrinsic[:-1]).tolist()
-    for key in ("shell_angular_momentum_kg_m2_s", "total_angular_momentum_kg_m2_s",
-                "outward_face_momentum_flux_Nm"):
-        sample[f"beam_response_{key}"] = sample.pop(key)
-    solution["beam_response_steady_shell_budget_residual_Nm"] = solution.pop("steady_shell_budget_residual_Nm")
-    sample["beam_response_omega_rad_s"] = beam.tolist()
-    sample["intrinsic_omega_rad_s"] = intrinsic.tolist()
-    solution["provenance"]["rotation_model"] = "Native 1D with a Parra intrinsic offset on the same background"
+    _add_intrinsic_offset(solution, [intrinsic[:-1]])
     _update_electric_field(solution)
     return solution
+
+
+def solve_transient_combined_rotation(case, intrinsic_offsets, *, max_step_s=None):
+    """Evolve the response and add one prescribed zero-edge intrinsic offset per sample.
+
+    The initial profile specifies total rotation. Subtract the initial intrinsic
+    contribution before evolving the response so both models start from the same
+    total profile. The momentum ledger describes the response component.
+    """
+    offsets = np.asarray(intrinsic_offsets, dtype=float)
+    shape = (len(case["samples"]), len(case["initial_omega_rad_s"]))
+    if shape[0] < 2 or offsets.shape != shape or not np.isfinite(offsets).all():
+        raise ValueError("Supply finite intrinsic shell offsets for every transient sample.")
+    response_case = copy.deepcopy(case)
+    response_case["initial_omega_rad_s"] = (np.asarray(case["initial_omega_rad_s"]) - offsets[0]).tolist()
+    return _add_intrinsic_offset(solve_rotation(response_case, max_step_s=max_step_s), offsets)

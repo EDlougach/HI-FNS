@@ -82,6 +82,25 @@
     "inputs": {
       "type": "object",
       "properties": {
+        "momentum": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chi_edge_over_core": {"type": ["number", "null"]},
+            "pinch_multiplier": {"type": ["number", "null"]},
+            "pinch_peak_rho": {"type": ["number", "null"]},
+            "slip_length_m": {"type": ["number", "null"]},
+            "cx_braking_Nm": {"type": ["number", "null"]},
+            "cx_edge_rate_s": {"type": ["number", "null"]},
+            "cx_depth_m": {"type": ["number", "null"]},
+            "gas_depth_m": {"type": ["number", "null"]},
+            "pellet_fraction": {"type": ["number", "null"]},
+            "recycling": {"type": ["number", "null"]},
+            "return_depth_m": {"type": ["number", "null"]},
+            "layer_fraction": {"type": ["number", "null"]},
+            "layer_depth_m": {"type": ["number", "null"]}
+          }
+        },
         "rotation": {
           "type": "object",
           "additionalProperties": false,
@@ -284,6 +303,7 @@
               ]
             },
             "manual_v_phi_m_s": {
+              "description": "Signed thermal fuel mass-weighted mean toroidal velocity in m/s, positive co-current.",
               "type": [
                 "number",
                 "null"
@@ -586,11 +606,14 @@
             "penetration"
           ]
         },
+        "particle_convection": {"type": "boolean"},
         "rotation_model": {
           "enum": [
             "off",
             "manual",
             "momentum_balance",
+            "balance_1d_tau",
+            "balance_1d_chi",
             "native_1d",
             "parra_intrinsic",
             "native_1d_parra"
