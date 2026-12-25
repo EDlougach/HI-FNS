@@ -18,7 +18,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 |---|---|
 | **Presets** | **NEW MACHINE**, six presets, **Machine name**, **Load input config**, and **Save input config**. |
 | **Plasma** | Enter R₀ and a in m with 0 < a < R₀, elongation, triangularity, effective charge, and centre-post radius. A nonpositive centre-post entry uses R₀ − a. Set signed B₀ in T and Iₚ in MA. Positive means counter-clockwise viewed from above. Enter central density and scan bounds in m⁻³. |
-| **Assumed q0** | In **Plasma**, q0 is a dimensionless input to orbit and current evaluation. Its range is 0.3 to 20. |
+| **Assumed q0** | In **Plasma**, q0 is a dimensionless input to orbit and current evaluation. Kinetic rotation also uses it as a constant across the plasma. Its range is 0.3 to 20. |
 | **Plasma profiles and fuel** | **profile-corrected 0-D** uses on-axis density and the entered peaking exponents for density and temperature. A negative ion-temperature exponent uses the electron exponent. Flat mode treats the profiles as uniform. H/D/T fractions refer to thermal fuel. With H present, the sum must be within 0.0001 of one. A positive D/T-only sum is normalized. Assumptions and Summary report the effective mix. |
 | **NBI-1 / NBI-2** | Each line has H, D, or T species, injected power in MW, full energy in keV, and **E power [%]**, **E/2 power [%]**, and **E/3 power [%]**. Shares must total 100% within 0.01 percentage points and are normalized when expanded. **Injection vs Ip** selects co- or counter-current relative to the signed plasma current. |
 | **Beam geometry** | Enter **Tangent R_t [m]** and **Tangent Z_t [m]**, full aperture width and height in m, and **Vertical tilt [deg]**. Positive tilt rises along travel. Zero width and height select a pencil beam. The **Beam → Geometry** view shows the axes, schematic envelopes, and representative traced rays. |
@@ -26,7 +26,7 @@ The left input rail scrolls independently and its sections collapse. The right s
 | **NBI stopping model** | In **Models**, choose **Riviere**, **Janev**, **Suzuki**, or **Manual** for both beams. **Manual** uses each beam’s own **Manual shine-through frac** entry for prescribed capture. |
 | **Models** | Choose **Fixed tauE (input)**, **Kaye NSTX L-mode**, **Kaye NSTX H-mode**, or **IPB98(y,2) ELMy H-mode**. For a scaling, **Confinement enhancement h** sets H = 1 + h and multiplies the scaling by H. The range of (h) is −0.5 to 1.5. Fixed times use seconds. |
 | **Orbit and CX losses** | Enable **First-orbit loss** and choose the large-aspect, ST mean-shift, ST pitch-resolved, or ST P_phi orbit-boundary model. **Delayed orbit loss k** ranges from 0 to 3, with 0 off and 1 nominal. **CX-loss model** offers **Manual fraction**, **Manual n0/ne**, and **Penetration (n0_LCFS/ne)**. |
-| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi**, **1D Momentum balance (τφ)**, **1D Momentum balance (χφ)**, **Momentum balance** (legacy 0D), **Native 1D**, **Parra intrinsic**, or **Native 1D + Parra**. Both [1D momentum balance](#1d-momentum-balance) modes offer radial diffusivity, convection, recycling, pinch, edge and thermal CX controls. Both Native 1D modes take positive momentum diffusivity, signed momentum pinch (negative is inward), and either an edge angular rotation or an optional edge radial electric field. |
+| **Rotation** | Between **Models** and **Aux heating**, choose **Off**, **Manual v_phi**, **1D Momentum balance (τφ)**, **1D Momentum balance (χφ)**, [**Kinetic (Sorokina)**](#kinetic-rotation), **Momentum balance** (legacy 0D), **Native 1D**, **Parra intrinsic**, or **Native 1D + Parra**. Both [1D momentum balance](#1d-momentum-balance) modes offer radial diffusivity, convection, recycling, pinch, edge and thermal CX controls. Both Native 1D modes take positive momentum diffusivity, signed momentum pinch (negative is inward), and either an edge angular rotation or an optional edge radial electric field. |
 | **Fusion** | **Centre-of-mass beam cross-sections** in **Models** changes the D–D and D–T beam-target and enabled beam–beam calculations. The thermal reactivity fit follows its own temperature convention. |
 | **Aux heating (ECRH / ICRH)** | Powers are in MW. ECRH assigns the remainder of its electron fraction to ions. For active ICRH, the two fractions must sum to one within 0.0001. **e-i equipartition** and **alpha self-heating** are in **Models**. |
 
@@ -44,7 +44,7 @@ The standard HI-FNS installation includes the pinned BeamPlasma release from `re
 | Operating point | **Beam** | **Geometry** shows the tokamak top view and plasma cross-section. **Deposition and spectra** shows beam-axis attenuation, radial confined birth, electron and ion heating, and the residence spectrum. |
 | Operating point | **Profiles** | Radial electron, fast-ion, and thermal-ion densities, temperatures, and thermalization. |
 | Operating point | **Current** | Prescribed Iₚ, per-line and total NBI-driven current, bootstrap and non-inductive current, required inductive remainder, efficiency, shielding, and radial diagnostics. Positive diagnostic current flows along Iₚ. Efficiency uses injected NBI power. |
-| Operating point | **Rotation** | 1D Momentum balance and Native 1D show a 2×2 view of angular rotation, θ-averaged toroidal velocity, angular-velocity shear, and cumulative signed co-, counter- and net torque. The R–Z velocity map shows flux contours and the magnetic axis. Manual shows the signed mean, the ion-temperature-shaped velocity profile and local Mach number. The 0D momentum balance reports a bulk velocity. |
+| Operating point | **Rotation** | 1D Momentum balance and Native 1D show a 2×2 view of angular rotation, θ-averaged toroidal velocity, angular-velocity shear, and cumulative signed co-, counter- and net torque. The R–Z velocity map shows flux contours and the magnetic axis. Manual shows the signed mean, the ion-temperature-shaped velocity profile and local Mach number. Kinetic shows source profiles, density and temperature contributions, signed species fluxes, local velocities, E × B drift, Mach number and trapped pitch fraction. The 0D momentum balance reports a bulk velocity. |
 | Operating point | **Fusion** | Thermal, beam-target, and enabled beam–beam fusion contributions, plus radial thermal and beam-target fusion power density. **Neutron source and first wall** shows the neutron source density map, wall loading, and poloidal profiles of normal current and scalar flux. |
 | Operating point | **Power** | NBI accounting as **all**, **waterfall**, **sankey**, or **pie**. Distinguishes prompt losses, delayed losses, and net heating. |
 | Operating point | **Results** | Scalars, Profiles, Beams, Provenance, Particle Balance and Fast Ions tables, with Copy table and scientific exports. |
@@ -189,6 +189,65 @@ The effective diffusivity sets the drift to zero. The net speed Γ/n attributes 
 
 **What the comparison establishes.** The two discharges give similar effective diffusivity profiles across much of the core. The inferred currents still require substantially more net particle supply inside ρ = 0.90. Changing recycling alone at the assumed short depth has little effect there. The reduced pellet source mainly affects the outermost region of #96713. The published runs used a Dα-based neutral influx and omitted direct pellet ablation. The source fits are diagnostic examples with substantial parameter trade-offs. Keep the default settings for a baseline comparison and record any assumptions used in a sensitivity test.
 
+### Kinetic rotation
+
+Choose **Rotation → Kinetic (Sorokina)** to study how an initially isotropic thermal population responds to a prescribed radial electric field. The model covers uniform and radially peaked sources in [Sorokina and Ilgisonis (2012), Figs. 2 and 8](https://doi.org/10.1134/S1063780X12040071). The fast calculation takes the weak-field, narrow-orbit limit. A separate benchmark follows full particle trajectories to check the approximation.
+
+1. Select the **JET** design preset, leave the equilibrium selector unchanged and set **Plasma → Assumed q0** to **1**. The circular model uses this q across the entire plasma.
+2. Choose **Analytic (Section 5)** in the source selector and leave **Peaked source share** at **0** for the uniform control. In **Edge Eᵣ [V/m]**, enter **0** and press **Run**. Both velocity curves should vanish. This entry is required in kinetic mode. Only Native 1D can infer a boundary condition from a blank field.
+3. As a sensitivity experiment, enter **−10000** V/m and run again. This specifies an inward field whose magnitude increases linearly from zero on axis. The value is illustrative. Replace it with an independent estimate for the plasma under study.
+4. Open **Rotation → Midplane flows**. Compare the solid kinetic curves with the dashed local electric drift. At x = −0.8 the model gives **+2.61 km/s** toroidally. At x = +0.8 it gives **−5.64 km/s**. These are design-preset calculations. The archived profiles for discharges #94980 and #96713 supply no independent Eᵣ to test these values.
+5. Change the field to **+10000** V/m. For the uniform source both components reverse in the linear approximation.
+
+#### Try the Section 5 density gradient
+
+Set **Peaked source share** to **1** and **Edge Eᵣ** to **0**. Press **Run** and choose **Rotation → Source flux**. The left panel shows the toroidal number fluxes of positive ions and their hypothetical equal-mass negative partners. The right panel separates the two contributions to positive-ion flux. The solid half-sum is the common flow. The dashed half-difference measures the density-gradient contribution. Fluxes are normalized to the on-axis initial density times the thermal speed.
+
+The source is an isothermal Maxwellian with initial density n₀/nA = 1 − s + s(1 − ρ²)², where ρ is minor radius divided by a. The entered share s varies continuously from uniform (0) to the profile in Section 5 (1). Changing s leaves the on-axis source density fixed. It changes the number of particles integrated over the volume. This setting is independent of **Plasma → Density peaking** and leaves the heating calculation unchanged.
+
+**Why can ions move at zero field?** At a fixed point, opposite toroidal velocities sample different orbit histories. Particles arriving from denser regions have more weight. The effect reverses with charge. Thus the two number fluxes cancel at zero field, while the two electric currents add. A single-species velocity can be nonzero even when the pair has no net rotation.
+
+Now repeat the run with an inward field. In the first-order solution the two fluxes shift by the same amount. In the paper’s example this reduces the positive-ion flux magnitude and increases the negative partner’s. Reversing the field reverses only the common contribution. Compare s = 0, 0.5 and 1 at a fixed field to separate the effect of source peaking from the effect of changing Eᵣ.
+
+**Use flux near the edge.** Midplane velocity and Mach number refer to positive ions. HI-FNS leaves a gap where the source vanishes or the dimensionless gradient drive reaches one. The first-order expansion can lose accuracy before that cutoff. The raw normalized flux remains available. At the nominal edge finite-width trajectories can sample the dense interior even when the local source vanishes.
+
+In the paper’s proton example at x = +0.6, the full-orbit positive-ion velocity with the same inward field changes from −12.9 km/s for the uniform source to +36.9 km/s for the peaked source. The equal-mass pair still moves in the negative direction. This is why an ion velocity and a bulk rotation estimate can give different signs.
+
+See the [Section 5 equations and full-orbit comparison](rotation/DENSITY_GRADIENT.md) and [assessment of the five experimental references](../reports/Density%20gradients%20and%20plasma%20rotation.md).
+
+#### Vary ion temperature and fuel density separately
+
+Select **Plasma → profile-corrected 0-D**, choose **Kinetic (Sorokina)** and enter an edge field. Keep the operating point, field and q₀ fixed between runs. Change the source below **Peaked source share**, press **Run** each time and compare the same signed midplane position. These four controls use the solved thermal fuel density after fast-ion subtraction and the ion temperature. The analytic share is inactive.
+
+| Source | Initial density | Initial ion temperature | What to check |
+|---|---|---|---|
+| **Uniform at axis values** | n(0) | Ti(0) | Field response alone |
+| **Fuel density only** | n(ρ) | Ti(0) | Density drive at fixed temperature |
+| **Ion temperature only** | n(0) | Ti(ρ) | Temperature drive without a density slope |
+| **Fuel density + Ti** | n(ρ) | Ti(ρ) | Both parts of the ion pressure gradient |
+
+**Check the desktop run.** With the JET design preset, Reduced 0.5D, q₀ = 1 and edge Eᵣ = −10000 V/m, the thermal calculation gives Ti(0) ≈ 8.89 keV. At x = +0.4 the four rows above give −2.82, −1.68, +2.70 and +3.58 km/s respectively. At x = −0.4 the combined profile gives −2.04 km/s. The outer endpoints are blank for this combined case because both n and Ti vanish there.
+
+Open **Rotation → Profiles and gradients**. The left panel divides each input by its own axis value. The right panel splits the positive-ion toroidal flux into density, temperature and electric-field terms. Their signed sum is the positive curve in **Source flux**. All fluxes use the same initial n(0) and thermal speed at Ti(0). Open **Midplane flows** for the dimensional velocities.
+
+**Why hotter regions matter.** Raising Ti at fixed density broadens a Maxwellian. It reduces the population at low speeds and increases the fast tail. Passing and trapped ions with opposite toroidal velocities sample different radii. The faster ions carry more momentum and typically travel farther radially. The two changes in population cancel in a simple particle count but leave a directed velocity moment. In this approximation the two gradient terms are proportional to Ti d ln n/dr and dTi/dr. Together they equal (1/n) dpᵢ/dr with Ti in energy units.
+
+**Why the controls do not add directly.** With Ti falling outward, the temperature slope contributes to co-current flow on the outboard side for the examples below. The lower local Ti also weakens the existing density term. Switching from **Fuel density only** to **Fuel density + Ti** measures both changes. Near the edge the second change can be larger and the velocity can decrease. A hollow temperature profile reverses the direct temperature contribution. The electric field can oppose or reinforce the combined pressure response.
+
+For the digitized #94980 profile at x = +0.4 and an assumed edge field of −10 kV/m, the reduced model gives +1.51 km/s from density, +5.12 km/s from temperature and −2.80 km/s from the field. The total is **+3.83 km/s**, compared with **−0.53 km/s** for density alone at the axis temperature. For #96713 the corresponding totals are **+9.24** and **+2.52 km/s**. The [two-discharge comparison and derivation](rotation/TEMPERATURE_GRADIENT.md) gives the full-orbit results, convergence checks and replay commands. The desktop JET preset solves its own profiles. Selecting it does not load a discharge.
+
+#### Reading the midplane plots
+
+The horizontal coordinate is **x = (R − R₀)/a** at Z = 0. Negative x is inboard and positive x is outboard. Select equal |x| on either side to compare the same circular surface. Positive toroidal velocity follows the plasma current. Positive vertical velocity points up on both sides. **Mach number** uses bulk Ti and Te for the analytic source. For profile controls it uses the selected source Ti and the local solved Te. **Trapped fraction** gives the fraction of local isotropic pitch directions that mirror in the unperturbed field. It does not measure particle loss.
+
+**Check the approximation before interpreting a run.** Both the response parameter |Eᵣ(a)|qR₀/(a|B₀|vT) and the orbit scale qρL/a should be small compared with one. Large shifts of the trapped boundary, finite orbit widths near the axis and orbits crossing the plasma edge require extra care. For the four profile controls the field and orbit scales use the axis temperature. **Max local response** gives the largest of the four local ratios over nonzero source samples. Check the local field, density, temperature and combined gradient parameters in **Results → Profiles** as well. Each should be much smaller than one. Gaps mark zero n or Ti or a velocity response parameter of at least one. The profiled flux also has gaps at zero n or Ti. The calculation uses circular surfaces even when the power balance uses a shaped equilibrium.
+
+Each local source Maxwellian is isotropic and initially at rest. Its collisionless relaxation samples the field along whole orbits. Trapped particles reverse their parallel motion, while passing particles retain a signed transit average. Their combined toroidal flow can change sign across the midplane even where the toroidal component of E × B drift has the same sign on both sides.
+
+**Comparison with other models.** The 1D momentum model solves for angular velocity on a flux surface. The kinetic model gives local velocities at two different points on that surface. Comparing either point directly with a fitted surface angular velocity can give a misleading discrepancy. Kinetic mode leaves the thermal balance and reactivity unchanged. Beam power can heat the background, but this calculation adds no NBI torque. It does not solve for Eᵣ or model collisions, wall interception, recycling or replenishment.
+
+**Results → Profiles** and the scientific export retain both branches on `rotation_midplane_x`. See the [derivation, full-orbit check and numerical example](rotation/KINETIC.md) for the assumptions and reference calculation.
+
 ### Native 1D and other rotation options
 
 For **Native 1D**, click **Run**. If **Models** is set to **Reduced 0.5D**, Run switches the operating point to **Analytical Miller**. You can also select **Calculated 2D**. HI-FNS builds the steady rotation solution from its equilibrium, thermal profiles and signed beam deposition. The radial axis uses normalized poloidal flux. The R–Z view uses the same solution to evaluate vφ = RΩφ. The radial velocity uses a uniform geometric poloidal angle about the magnetic axis. Positive rotation is co-current. Native rotation quantities appear under **Results → Scalars → Rotation** and on the rotation grids in **Results → Profiles**. **Assumptions** lists the transport settings and source limits, and **References** links to the solver documentation.
@@ -197,7 +256,7 @@ Select **Radial electric field** in the **Rotation** tab to plot the main-ion pr
 
 Select **Mach number** for the signed radial profile. HI-FNS divides the θ-averaged toroidal velocity by the local isothermal ion sound speed, √[e (Tₑ + Tᵢ)/mᵢ] with temperatures in eV and the fuel-composition-weighted mean ion mass. Positive is co-current. Results include the profile and peak absolute value. Manual and 0D momentum-balance modes report a bulk Mach number using the bulk temperatures.
 
-Leave **Edge Eᵣ [V/m] (optional)** blank to use the edge angular velocity. Enter an independently supplied outward-positive field at the last closed flux surface to infer the edge angular velocity. The conversion takes the pressure derivative per unit charge density from the last interior shell centre and applies the edge magnetic geometry. It works with both Native 1D modes and both resolved equilibria. With NBI off, the pressure and any prescribed flow still contribute. The readout shows signed beam torque power, the sum of shell beam torque times angular velocity, as a diagnostic. The power is calculated after the rotation solve and has no feedback into the thermal calculation.
+Leave **Edge Eᵣ [V/m] (+ outward)** blank to use the edge angular velocity. Enter an independently supplied outward-positive field at the last closed flux surface to infer the edge angular velocity. The conversion takes the pressure derivative per unit charge density from the last interior shell centre and applies the edge magnetic geometry. It works with both Native 1D modes and both resolved equilibria. With NBI off, the pressure and any prescribed flow still contribute. The readout shows signed beam torque power, the sum of shell beam torque times angular velocity, as a diagnostic. The power is calculated after the rotation solve and has no feedback into the thermal calculation.
 
 The native calculation assigns the angular momentum of confined beam births locally. It omits return-current torque, delayed losses and post-birth orbit redistribution. Native 1D runs after the operating-point solve with stationary-target reactivity.
 
@@ -218,7 +277,7 @@ The thermal fuel density excludes fast ions. The H/D/T mixture is constant acros
 
 **Momentum balance** computes a bulk velocity and net NBI torque using a positive ratio of momentum confinement time to ion energy confinement time. Both models show their scalar results in **Rotation** and **Results → Scalars → Rotation**. Positive velocity is co-current.
 
-The **Assumptions** buttons and the **References** entries follow the last calculated rotation model. Native 1D and Parra each link to their own source, and the combined model shows both. To arrange external verification, share the [Stage 6 benchmark handoff](rotation/TGYRO.md#files-to-request-from-run-teams).
+The **Assumptions** buttons and the **References** entries follow the last calculated rotation model. Kinetic, Native 1D and Parra each link to their own source. The combined Native 1D + Parra model shows both of its sources. To arrange external verification, share the [Stage 6 benchmark handoff](rotation/TGYRO.md#files-to-request-from-run-teams).
 
 ## Save inputs and results
 

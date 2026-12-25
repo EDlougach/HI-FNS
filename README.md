@@ -63,4 +63,6 @@ The Results tab includes isotope particle balance, fast-ion energy and pressure 
 - [Stage 4 kinetic handoff](benchmarks/STAGE4.md)
 - [Desktop deterministic beam-ion tracking](benchmarks/TRACK.md)
 - [Rotation solver, validation, beam-split scan and TGYRO checks](docs/rotation/README.md)
+- [Kinetic midplane rotation and comparison with backtracked protons](docs/rotation/KINETIC.md)
+- [Ion-temperature gradients and full deuteron orbits for two JET profiles](docs/rotation/TEMPERATURE_GRADIENT.md)
 - [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE)

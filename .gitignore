@@ -33,6 +33,12 @@ docs/examples/*
 !docs/rotation/
 docs/rotation/*
 !docs/rotation/README.md
+!docs/rotation/KINETIC.md
+!docs/rotation/sorokina-midplane.png
+!docs/rotation/DENSITY_GRADIENT.md
+!docs/rotation/sorokina-density.png
+!docs/rotation/TEMPERATURE_GRADIENT.md
+!docs/rotation/sorokina-temperature.png
 !docs/rotation/MOMENTUM_BALANCE.md
 !docs/rotation/HI-FNS_Stage_3_Rotation_Guide_and_JET.pdf
 !docs/rotation/HI-FNS_Stage_3D_JET_particle_transport.pdf

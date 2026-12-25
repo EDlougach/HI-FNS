@@ -8,6 +8,7 @@ from scipy.constants import elementary_charge
 from scipy.interpolate import PchipInterpolator
 from hotjass import physics
 
+from rotation_kinetic import KineticProfiles, KineticRotationSettings, collisionless_midplane
 from rotation_extensions import BalanceExtensions, BalanceInputs
 from rotation_transport import solve_momentum_balance, solve_rotation
 
@@ -314,6 +315,27 @@ def _beam_sources(model, point, psi, *, convection=False):
 def solve_operating_point_rotation(model, point, settings, *, particle_confinement_multiplier=2.0):
     if not point.feasible:
         raise ValueError("Rotation requires a feasible operating point.")
+    if isinstance(settings, KineticRotationSettings):
+        p = model.plasma
+        profiles = None
+        if settings.source_mode != "analytic":
+            if not p.profile_averaging:
+                raise ValueError("Enable profile averaging for the kinetic profile controls.")
+            profiles = KineticProfiles(point.rho_profile, point.n_fuel_profile_m3, point.Ti_profile_keV)
+        solution = collisionless_midplane(
+            major_radius_m=p.major_radius, minor_radius_m=p.minor_radius, field_T=p.toroidal_field,
+            bt_sign=p.bt_sign, q=p.q0, edge_er_V_m=settings.edge_er_V_m,
+            ti_keV=point.Ti_keV, ion_mass_kg=_main_ion_mass(p), peaked_fraction=settings.peaked_fraction,
+            source_mode=settings.source_mode, profiles=profiles)
+        velocity = np.asarray(solution["vphi_m_s"], dtype=float)
+        if profiles is None:
+            mach = toroidal_mach(p, point, velocity)
+        else:
+            te = np.interp(np.abs(solution["x"]), point.rho_profile, point.Te_profile_keV)
+            cs2 = (te + solution["source_ti_keV"])*1e3*elementary_charge/_main_ion_mass(p)
+            mach = velocity / np.sqrt(np.where(cs2 > 0, cs2, np.nan))
+        solution["mach"] = [float(v) if np.isfinite(v) else None for v in mach]
+        return solution
     balance = isinstance(settings, MomentumBalanceSettings)
     resolved = hasattr(model, "equilibrium")
     if resolved:

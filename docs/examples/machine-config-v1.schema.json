@@ -110,6 +110,7 @@
             "pinch_m_s": {"type": ["number", "null"]},
             "edge_omega_rad_s": {"type": ["number", "null"]},
             "edge_er_V_m": {"type": ["number", "null"]},
+            "peaked_fraction": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
             "poloidal_velocity_m_s": {"type": ["number", "null"]}
           }
         },
@@ -607,6 +608,7 @@
           ]
         },
         "particle_convection": {"type": "boolean"},
+        "kinetic_source": {"enum": ["analytic", "uniform", "density", "temperature", "profiles"]},
         "rotation_model": {
           "enum": [
             "off",
@@ -616,7 +618,8 @@
             "balance_1d_chi",
             "native_1d",
             "parra_intrinsic",
-            "native_1d_parra"
+            "native_1d_parra",
+            "kinetic"
           ]
         },
         "profile_averaging": {

@@ -7,6 +7,7 @@ from types import MappingProxyType
 import numpy as np
 
 from hotjass import __version__, physics
+from rotation_kinetic import KineticRotationSettings
 from operating_point_rotation import (MomentumBalanceSettings, rotation_radius, rotation_velocity,
                                       cumulative_torque, manual_rotation_profile, theta_averaged_velocity,
                                       toroidal_mach)
@@ -830,7 +831,70 @@ def _unavailable(data):
         data.add(id_, units, None, "hotjass v0.9.0", provenance="unavailable", dimensions=dims, reason=reason)
 
 
+def _kinetic_results(data, settings, solution, error):
+    source = "Sorokina & Ilgisonis (2012), circular narrow-orbit linear response, q = q0"
+    if settings.source_mode == "analytic":
+        data.add("rotation.kinetic.peaked_fraction", "1", settings.peaked_fraction, "Section 5 source share")
+    else:
+        source += ", HI-FNS Maxwellian extension with source mode " + settings.source_mode
+    data.add("rotation.edge_electric_field", "V m^-1", settings.edge_er_V_m,
+             "Kinetic input for a linear radial field", reference_frame="positive outward")
+    if solution is None:
+        data.derived("rotation.profile.midplane_toroidal_velocity", "m s^-1", None, source,
+                     dimensions=("rotation_midplane_x",), reason=error)
+        return
+    grid = "rotation_midplane_x"
+    sound = "Bulk Ti and Te" if settings.source_mode == "analytic" else "Source Ti and local Te"
+    data.grids[grid] = _axis(grid, solution["x"], "1", "(R−R₀)/a at Z = 0, negative inboard", source=source)
+    for name, key, units, frame in (
+        ("midplane_toroidal_velocity", "vphi_m_s", "m s^-1", IP_FRAME),
+        ("midplane_vertical_velocity", "vz_m_s", "m s^-1", "positive upward"),
+        ("exb_toroidal_velocity", "exb_phi_m_s", "m s^-1", IP_FRAME),
+        ("exb_vertical_velocity", "exb_z_m_s", "m s^-1", "positive upward"),
+        ("trapped_pitch_fraction", "trapped_fraction", "1", "local isotropic source"),
+        ("toroidal_mach_number", "mach", "1", IP_FRAME),
+    ):
+        mask = {}
+        if key in ("vphi_m_s", "vz_m_s", "mach") and not all(solution["velocity_supported"]):
+            mask = dict(sample_status=np.where(solution["velocity_supported"], "available", "not_applicable"),
+                        reason="Zero source density or Ti, or a local response parameter ≥ 1.")
+        data.derived("rotation.profile." + name, units, solution[key], source, grid_ids=(grid,),
+                     reference_frame=frame, normalization=sound if key == "mach" else "", **mask)
+    data.derived("rotation.profile.source_density_ratio", "1", solution["source_density"], source,
+                 grid_ids=(grid,), normalization="Initial n₀ / nA, not the relaxed density")
+    for key, units, meaning in (
+        ("source_ti_keV", "keV", "Initial Maxwellian ion temperature"),
+        ("local_thermal_speed_m_s", "m s^-1", "Local source thermal speed"),
+        ("gradient_parameter", "1", "Absolute pressure-gradient drive divided by local vT"),
+        ("density_parameter", "1", "Absolute density drive divided by local vT"),
+        ("temperature_parameter", "1", "Absolute temperature drive divided by local vT"),
+        ("field_parameter", "1", "Absolute field drive divided by local vT"),
+    ):
+        values = solution[key]
+        data.derived("rotation.profile." + key, units, values, source, grid_ids=(grid,), normalization=meaning,
+                     sample_status=np.where(np.isfinite(np.asarray(values, float)), "available", "not_applicable"))
+    for key, values in solution["flux"].items():
+        component, term = key.split("_")
+        meaning = {"plus": "positive ions", "minus": "equal-mass negative partners",
+                   "field": "half-sum", "gradient": "half-difference",
+                   "density": "density-gradient part", "temperature": "temperature-gradient part",
+                   "sum": "total particle flux", "difference": "current divided by e"}[term]
+        data.derived("rotation.profile.flux_" + key, "1", values, source, grid_ids=(grid,),
+                     reference_frame=IP_FRAME if component == "phi" else "positive upward",
+                     normalization=meaning + ", normalized by nA vT(axis)",
+                     sample_status=np.where(np.isfinite(np.asarray(values, float)), "available", "not_applicable"))
+    for key, units, meaning in (
+        ("thermal_speed_m_s", "m s^-1", "On-axis source sqrt(2 Ti / mean fuel mass)"),
+        ("response_parameter", "1", "|Eᵣ(a)| q₀ R₀ / (a |B₀| vT)"),
+        ("orbit_parameter", "1", "q₀ ρL / a at the thermal speed"),
+    ):
+        data.derived("rotation.kinetic." + key, units, solution[key], source, normalization=meaning)
+
+
 def _rotation_results(data, model, point, settings, solution, error, *, parra):
+    if isinstance(settings, KineticRotationSettings):
+        _kinetic_results(data, settings, solution, error)
+        return
     combined = parra and settings is not None
     parra = parra and not combined
     source = "Native 1D + Parra fixed-background superposition" if combined else "Parra et al. (2012), hollow intrinsic rotation scaling" if parra else "HI-FNS Native 1D local confined-birth torque"
@@ -1075,6 +1139,7 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
         effective_inputs=_freeze({
             "plasma": asdict(model.plasma), "tokamak": asdict(cfg), "operating_density_m3": op.ne0_m3,
             **({"balance_1d": asdict(rotation_settings)} if isinstance(rotation_settings, MomentumBalanceSettings)
+               else {"kinetic_rotation": asdict(rotation_settings)} if isinstance(rotation_settings, KineticRotationSettings)
                else {"native_rotation": asdict(rotation_settings)} if rotation_settings is not None else {}),
             "beamlines": [asdict(beam) for beam in model.beams],
             "beam_components": [asdict(beam) for _, beam in components],
@@ -1090,7 +1155,8 @@ def from_hotjass(model, op, *, current=None, scan=None, run_id=None, device=None
             "prompt_orbit": cfg.orbit_model if cfg.enable_orbit_loss else "off",
             "orbit_loss_deposition": cfg.orbit_loss_deposition, "delayed_orbit": "pitch_scattering" if delayed else "off",
             "charge_exchange": cfg.cx_model,
-            "rotation": (rotation_settings.mode if isinstance(rotation_settings, MomentumBalanceSettings) else
+            "rotation": ("kinetic" if isinstance(rotation_settings, KineticRotationSettings) else
+                         rotation_settings.mode if isinstance(rotation_settings, MomentumBalanceSettings) else
                          "native_1d_parra" if parra_rotation and rotation_settings is not None else
                          "parra_intrinsic" if parra_rotation else
                          "native_1d" if rotation_settings is not None else cfg.rotation_model),
