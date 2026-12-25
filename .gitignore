@@ -34,6 +34,9 @@ docs/examples/*
 docs/rotation/*
 !docs/rotation/README.md
 !docs/rotation/KINETIC.md
+!docs/rotation/SHAPING.md
+!docs/rotation/kinetic-elongation.png
+!docs/rotation/kinetic-triangularity.png
 !docs/rotation/sorokina-midplane.png
 !docs/rotation/DENSITY_GRADIENT.md
 !docs/rotation/sorokina-density.png

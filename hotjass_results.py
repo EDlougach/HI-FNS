@@ -832,7 +832,7 @@ def _unavailable(data):
 
 
 def _kinetic_results(data, settings, solution, error):
-    source = "Sorokina & Ilgisonis (2012), circular narrow-orbit linear response, q = q0"
+    source = f"Sorokina & Ilgisonis (2012), HI-FNS narrow-orbit geometry {settings.geometry_mode}"
     if settings.source_mode == "analytic":
         data.add("rotation.kinetic.peaked_fraction", "1", settings.peaked_fraction, "Section 5 source share")
     else:
@@ -863,6 +863,9 @@ def _kinetic_results(data, settings, solution, error):
     data.derived("rotation.profile.source_density_ratio", "1", solution["source_density"], source,
                  grid_ids=(grid,), normalization="Initial n₀ / nA, not the relaxed density")
     for key, units, meaning in (
+        ("safety_factor", "1", "Magnitude of field-line safety factor"),
+        ("poloidal_field_T", "T", "Midplane poloidal field magnitude"),
+        ("flux_factor", "1", "Poloidal flux correction H"),
         ("source_ti_keV", "keV", "Initial Maxwellian ion temperature"),
         ("local_thermal_speed_m_s", "m s^-1", "Local source thermal speed"),
         ("gradient_parameter", "1", "Absolute pressure-gradient drive divided by local vT"),
@@ -884,9 +887,13 @@ def _kinetic_results(data, settings, solution, error):
                      normalization=meaning + ", normalized by nA vT(axis)",
                      sample_status=np.where(np.isfinite(np.asarray(values, float)), "available", "not_applicable"))
     for key, units, meaning in (
+        ("q_axis", "1", "Kinetic axis safety factor"),
+        ("plasma_current_A", "A", "Kinetic Ampère-loop current magnitude"),
+        ("elongation", "1", "Kinetic elongation"),
+        ("triangularity", "1", "Kinetic edge triangularity"),
         ("thermal_speed_m_s", "m s^-1", "On-axis source sqrt(2 Ti / mean fuel mass)"),
-        ("response_parameter", "1", "|Eᵣ(a)| q₀ R₀ / (a |B₀| vT)"),
-        ("orbit_parameter", "1", "q₀ ρL / a at the thermal speed"),
+        ("response_parameter", "1", "|Eᵣ(a)| q₀ R₀ / (κ a |B₀| vT)"),
+        ("orbit_parameter", "1", "q₀ ρL / (κ a) at the thermal speed"),
     ):
         data.derived("rotation.kinetic." + key, units, solution[key], source, normalization=meaning)
 

@@ -139,6 +139,42 @@ class KineticRotationAcceptance(unittest.TestCase):
             for key in ("vphi_m_s", "vz_m_s"):
                 np.testing.assert_allclose(k[key], fine[key], atol=0.005)
 
+    def test_archived_shaping_comparison(self):
+        from benchmarks.sorokina_shaping import comparison, SHAPES
+        rows = comparison()
+        for shot in thermal.SHOTS:
+            for mode, direction, limit in (("fixed_q", -1, .4), ("fixed_current", 1, 1.4)):
+                def profile(k, d):
+                    return rows[mode, k, d, shot, "profiles", "phi"]
+                self.assertLess(max(profile(k, d)["rmse"] for k, d in SHAPES), limit)
+                for key in ("orbit", "reduced"):
+                    self.assertGreater(direction*(profile(2., 0.)[key][6]-profile(1., 0.)[key][6]), 0)
+                    self.assertGreater(profile(1.7, .4)[key][6], profile(1.7, -.4)[key][6])
+                    self.assertLess(profile(1., 0.)[key][2], 0)
+
+    def test_shaping_constraints(self):
+        x = np.array([-.8, -.4, 0., .4, .8])
+        circle = reduced(x, q=1.)
+        np.testing.assert_array_equal(circle["vphi_m_s"], reduced(x, q=1., geometry_mode="fixed_q")["vphi_m_s"])
+        shape = dict(elongation=1.7, triangularity=.4)
+        fixed = reduced(x, geometry_mode="fixed_q", q=1., **shape)
+        matched = reduced(x, geometry_mode="fixed_current", q=3., plasma_current_A=fixed["plasma_current_A"], **shape)
+        fine = reduced(x, geometry_mode="fixed_q", q=1., order=96, **shape)
+        for key in ("vphi_m_s", "vz_m_s", "trapped_fraction", "poloidal_field_T"):
+            np.testing.assert_allclose(fixed[key], matched[key])
+            np.testing.assert_allclose(fixed[key], fine[key], atol=.005)
+            self.assertEqual(fixed[key][2], 0.)
+        np.testing.assert_allclose(fixed["safety_factor"], circle["safety_factor"])
+        phi = np.subtract(fixed["vphi_m_s"], fixed["exb_phi_m_s"])
+        z = np.subtract(fixed["vz_m_s"], fixed["exb_z_m_s"])
+        np.testing.assert_allclose(z, -x*A/R0*1.7*fixed["flux_factor"]*phi, atol=1e-10)
+        with self.assertRaises(ValueError):
+            reduced(x, geometry_mode="fixed_current")
+        with self.assertRaises(ValueError):
+            reduced(x, geometry_mode="fixed_q", triangularity=1.)
+        with self.assertRaises(ValueError):
+            KineticRotationSettings(0., geometry_mode="unknown")
+
     def test_independent_backtracking(self):
         # A short smoke check of the integrator. See --convergence for production statistics.
         sample = backtrack([-.8, .8], power=7, steps_per_gyro=12, transits=1)
@@ -283,6 +319,17 @@ class KineticRotationAcceptance(unittest.TestCase):
             with self.subTest(provider=provider):
                 model = operating_point_model(desktop.ponte_model(), provider)
                 point = model.operating_point()
+                for geometry in ("fixed_q", "fixed_current"):
+                    setting = KineticRotationSettings(-1200., geometry_mode=geometry)
+                    shaped = solve_operating_point_rotation(model, point, setting)
+                    self.assertEqual(shaped["elongation"], model.plasma.elongation)
+                    if geometry == "fixed_current":
+                        self.assertAlmostEqual(shaped["plasma_current_A"], model.plasma.plasma_current)
+                    else:
+                        self.assertEqual(shaped["q_axis"], model.plasma.q0)
+                    export = from_hotjass(model, point, rotation_settings=setting, rotation_profile=shaped)
+                    self.assertEqual(export.effective_inputs["kinetic_rotation"]["geometry_mode"], geometry)
+                    json.dumps(scientific_document(export), allow_nan=False)
                 settings = KineticRotationSettings(-1200.)
                 solution = solve_operating_point_rotation(model, point, settings)
                 data = from_hotjass(model, point, rotation_settings=settings, rotation_profile=solution)
@@ -389,6 +436,8 @@ class KineticRotationAcceptance(unittest.TestCase):
                 self.assertEqual(float(app.entries["rotation.edge_er_V_m"].get()), -10000.)
                 self.assertEqual(float(app.entries["rotation.peaked_fraction"].get()), 1.)
                 self.assertEqual(app.kinetic_source_var.get(), "Analytic (Section 5)")
+                self.assertEqual(app.kinetic_geometry_var.get(), "Circular reference")
+                app.kinetic_geometry_var.set("Shaped · fixed Ip")
                 app.kinetic_source_var.set("Fuel density + Ti")
                 app.profile_var.set(False)
                 self.assertFalse(app._run())
@@ -396,6 +445,8 @@ class KineticRotationAcceptance(unittest.TestCase):
                 app.profile_var.set(True)
                 config = app._config_document()
                 Draft202012Validator(schema).validate(config)
+                self.assertEqual(config["controls"]["kinetic_geometry"], "fixed_current")
+                self.assertEqual(app._decode_config(config)[1]["kinetic_geometry"], "Shaped · fixed Ip")
                 self.assertEqual(config["controls"]["kinetic_source"], "profiles")
                 self.assertEqual(app._decode_config(config)[1]["kinetic_source"], "Fuel density + Ti")
                 with patch.object(hi_fns_app.HotJassModel, "density_scan",
@@ -404,6 +455,10 @@ class KineticRotationAcceptance(unittest.TestCase):
                     desktop.OperatingPointRotationAcceptance._wait_for_run(self, app)
                 self.assertIsNotNone(app.last_result.rotation_profile, app.last_result.rotation_error)
                 self.assertEqual(app.last_result.rotation_settings.peaked_fraction, 0.)
+                app.rotation_plot_selector.set("Magnetic geometry")
+                app._render_rotation(app.last_result)
+                np.testing.assert_allclose(app.rotation_fig.axes[0].lines[0].get_ydata(),
+                                           app.last_result.rotation_profile["safety_factor"])
                 app.rotation_plot_selector.set("Profiles and gradients")
                 app._render_rotation(app.last_result)
                 first, second = app.rotation_fig.axes
@@ -417,6 +472,7 @@ class KineticRotationAcceptance(unittest.TestCase):
                     app._apply_preset("PONTE")
                     app._import_json()
                 self.assertEqual(app.kinetic_source_var.get(), "Fuel density + Ti")
+                self.assertEqual(app.kinetic_geometry_var.get(), "Shaped · fixed Ip")
             finally:
                 desktop.OperatingPointRotationAcceptance._close_app(app)
 

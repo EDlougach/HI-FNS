@@ -53,7 +53,7 @@ def maxwellian(speed2, t):
 
 
 def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=6,
-             every=7, intervals=8192, field_T=B0):
+             every=7, intervals=8192, field_T=B0, fields=FIELDS, q_axis=Q):
     x = np.asarray(x, float)
     if (x.ndim != 1 or not len(x) or not np.all(abs(x) <= 1) or power < 1 or steps_per_gyro < 4
             or not 1 <= intervals <= 10**6 or every < 1 or transits <= 0 or field_T <= 0):
@@ -85,7 +85,7 @@ def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=6,
             proposal = .5*(maxwellian(speed2, hot) + maxwellian(speed2, cold))
             invariants = np.zeros((count, 4))
             sums = np.zeros((count, 9))
-            solve(count, velocity, invariants, R0, A, Q, R0+A*position, dt*VREF,
+            solve(count, velocity, invariants, R0, A, q_axis, R0+A*position, dt*VREF,
                   gyro/VREF, field/(A*field_T*VREF), steps, steps_per_gyro, table, sums, intervals, every)
             maxima = np.maximum(maxima, invariants[:, 2:].max(axis=0))
             sums /= steps//every
@@ -106,7 +106,7 @@ def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=6,
                                    for k, mode in enumerate(MODES)} for j, shot in enumerate(SHOTS)})
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        cases = dict(zip(FIELDS, pool.map(run, FIELDS.values())))
+        cases = dict(zip(fields, pool.map(run, fields.values())))
     return dict(x=x.tolist(), markers_per_point=count, seed=seed, transits=transits, duration_s=abs(dt)*steps,
                 steps_per_gyro=steps_per_gyro, every=every, intervals=intervals, cases=cases,
                 **({"field_T": field_T} if field_T != B0 else {}))

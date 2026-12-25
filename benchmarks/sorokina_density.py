@@ -26,11 +26,16 @@ REFERENCE = dict(doi="10.1134/S1063780X12040071", figure=8, major_radius_m=R0, m
 
 
 @contextmanager
-def integrator(*, profiles=False):
+def integrator(*, profiles=False, shape_header=None):
     """Build the optional Cartesian verification code in a private directory."""
     with tempfile.TemporaryDirectory() as folder:
         so = Path(folder) / "orbit.so"
-        subprocess.run(["cc", "-std=c99", "-O3", "-march=native", "-fno-math-errno", "-ffp-contract=off",
+        include = []
+        if shape_header is not None:
+            header = Path(folder) / "shape.h"
+            header.write_text(shape_header)
+            include = ["-include", str(header)]
+        subprocess.run(["cc", *include, "-std=c99", "-O3", "-march=native", "-fno-math-errno", "-ffp-contract=off",
                         "-shared", "-fPIC", str(Path(__file__).with_name("sorokina_orbit.c")), "-lm", "-o", str(so)],
                        check=True)
         lib = ctypes.CDLL(str(so))

@@ -4,6 +4,12 @@
 #include <math.h>
 #include <stddef.h>
 
+#ifndef SHAPED_ORBITS
+static inline double radius2(double dr, double z, double a) {
+    return dr*dr + z*z;
+}
+#endif
+
 enum { BLOCK = 64 };
 
 static void integrate(size_t count, const double *velocity, double *output,
@@ -32,11 +38,23 @@ static void integrate(size_t count, const double *velocity, double *output,
             for (size_t i = 0; i < n; ++i) {
                 const double r2 = x[i]*x[i] + y[i]*y[i];
                 const double r = sqrt(r2);
+#ifdef SHAPED_ORBITS
+                const double l = z[i]/KAPPA;
+                const double U = (r-R0) + TRI*l*l/a;
+                const double W = l*(1.+2*TRI*U/a)/KAPPA;
+                const double F = KAPPA*correction((U*U+l*l)/(a*a))/q;
+                const double e = half*field*U/r;
+                const double ex = x[i]*e, ey = y[i]*e, ez = half*field*W;
+                const double tx = half*(F*W*x[i]-R0*y[i])/r2;
+                const double ty = half*(F*W*y[i]+R0*x[i])/r2;
+                const double tz = -half*F*U/r;
+#else
                 const double e = half*field*(r-R0)/r;
                 const double ex = x[i]*e, ey = y[i]*e, ez = half*field*z[i];
                 const double tx = half*(z[i]*x[i]/q - R0*y[i])/r2;
                 const double ty = half*(z[i]*y[i]/q + R0*x[i])/r2;
                 const double tz = -half*(r-R0)/(q*r);
+#endif
                 const double scale = 2./(1. + tx*tx + ty*ty + tz*tz);
                 const double ax = u[i]+ex, ay = v[i]+ey, az = w[i]+ez;
                 const double px = ax + ay*tz - az*ty;
@@ -48,7 +66,7 @@ static void integrate(size_t count, const double *velocity, double *output,
                 if (!profiles) {
                     const double xc = x[i]+h*u[i], yc = y[i]+h*v[i], zc = z[i]+h*w[i];
                     const double dr = sqrt(xc*xc + yc*yc) - R0;
-                    const double s = 1. - (dr*dr+zc*zc)/(a*a);
+                    const double s = 1. - (radius2(dr,zc,a))/(a*a);
                     const double weight = exp(speed2[i] - (u[i]*u[i] + v[i]*v[i] + w[i]*w[i]));
                     uniform[i] += weight;
                     peaked[i] += s > 0. ? s*s*weight : 0.;
@@ -63,7 +81,7 @@ static void integrate(size_t count, const double *velocity, double *output,
                 for (size_t i = 0; i < n; ++i) {
                     const double xc = x[i]-h*u[i], yc = y[i]-h*v[i], zc = z[i]-h*w[i];
                     const double dr = sqrt(xc*xc + yc*yc) - R0;
-                    const double s = (dr*dr + zc*zc)/(a*a);
+                    const double s = (radius2(dr,zc,a))/(a*a);
                     double *out = moments + 9*(start+i);
                     if (!(s <= 1.)) {
                         out[8] += 1.;
@@ -90,11 +108,17 @@ static void integrate(size_t count, const double *velocity, double *output,
                 for (size_t i = 0; i < n; ++i) {
                     const double xc = x[i]-h*u[i], yc = y[i]-h*v[i], zc = z[i]-h*w[i];
                     const double dr = sqrt(xc*xc + yc*yc) - R0;
-                    const double delta = dr*dr + zc*zc - (R-R0)*(R-R0);
+                    const double delta = radius2(dr,zc,a) - (R-R0)*(R-R0);
                     const double energy = u[i]*u[i]+v[i]*v[i]+w[i]*w[i] - speed2[i]
                                         - omega_over_vt*field*delta;
+#ifdef SHAPED_ORBITS
+                    const double dpsi = KAPPA*a*a*(flux(radius2(dr,zc,a)/(a*a))
+                                                   -flux((R-R0)*(R-R0)/(a*a)));
+#else
+                    const double dpsi = delta;
+#endif
                     const double angular = xc*v[i] - yc*u[i] - R*velocity[3*(start+i)+1]
-                                         - omega_over_vt*delta/(2*q);
+                                         - omega_over_vt*dpsi/(2*q);
                     double *out = output + 4*(start+i);
                     out[2] = fmax(out[2], fabs(energy));
                     out[3] = fmax(out[3], fabs(angular)/R0);

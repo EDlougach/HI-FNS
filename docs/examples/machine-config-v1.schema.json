@@ -608,6 +608,7 @@
           ]
         },
         "particle_convection": {"type": "boolean"},
+        "kinetic_geometry": {"enum": ["circular", "fixed_q", "fixed_current"]},
         "kinetic_source": {"enum": ["analytic", "uniform", "density", "temperature", "profiles"]},
         "rotation_model": {
           "enum": [

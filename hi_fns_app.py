@@ -119,6 +119,9 @@ ROTATION_MODELS = {
     "Parra intrinsic": "parra_intrinsic",
     "Native 1D + Parra": "native_1d_parra",
 }
+KINETIC_GEOMETRIES = {"Circular reference": "circular", "Shaped · fixed q": "fixed_q",
+                      "Shaped · fixed Ip": "fixed_current"}
+GEOMETRY_LABELS = {code: label for label, code in KINETIC_GEOMETRIES.items()}
 KINETIC_SOURCES = {
     "Analytic (Section 5)": "analytic",
     "Uniform at axis values": "uniform",
@@ -704,7 +707,7 @@ class HIJassApp(ctk.CTk):
         for attr, _ in self._config_controls().values():
             getattr(self, attr).trace_add("write", lambda *_: self._update_dirty_hint())
         self._entry_text_color = self.entries["plasma.major_radius"].cget("text_color")
-        for var in (self.confinement_var, self.profile_var, self.cx_model_var, self.rotation_model_var, self.kinetic_source_var,
+        for var in (self.confinement_var, self.profile_var, self.cx_model_var, self.rotation_model_var, self.kinetic_source_var, self.kinetic_geometry_var,
                     self.alpha_var, self.shine_var_0, self.shine_var_1, self.particle_convection_var):
             var.trace_add("write", self._sync_inactive_inputs)
         for var in (self.shine_var_0, self.shine_var_1):
@@ -974,13 +977,18 @@ class HIJassApp(ctk.CTk):
         self._add_entries(rotation.body, "rotation", [
             ("Peaked source share [0–1]", "peaked_fraction", 0.0),
         ], start_row=9)
+        geometry = self._saved.get("_kinetic_geometry", "")
+        self.kinetic_geometry_var = ctk.StringVar(
+            value=geometry if geometry in KINETIC_GEOMETRIES else GEOMETRY_LABELS["circular"])
+        self.kinetic_geometry_menu = ctk.CTkOptionMenu(
+            rotation.body, values=list(KINETIC_GEOMETRIES), variable=self.kinetic_geometry_var)
         selection = self._saved.get("_kinetic_source", "")
         self.kinetic_source_var = ctk.StringVar(
             value=selection if selection in KINETIC_SOURCES else KINETIC_LABELS["analytic"])
         self.kinetic_source_menu = ctk.CTkOptionMenu(
             rotation.body, values=list(KINETIC_SOURCES), variable=self.kinetic_source_var)
         self.rotation_input_note = ctk.CTkLabel(rotation.body, text="", anchor="w", justify="left", wraplength=296)
-        self.rotation_input_note.grid(row=11, column=0, columnspan=2, padx=8, sticky="w")
+        self.rotation_input_note.grid(row=12, column=0, columnspan=2, padx=8, sticky="w")
         self.transport_section = CollapsibleSection(rotation.body, "Transport extensions", expanded=False)
         body = self.transport_section.body
         self.particle_convection_var = ctk.BooleanVar(value=self._saved.get("_particle_convection", False))
@@ -1131,14 +1139,16 @@ class HIJassApp(ctk.CTk):
         analytic = KINETIC_SOURCES[self.kinetic_source_var.get()] == "analytic"
         dim("rotation.peaked_fraction", rotation == "kinetic" and analytic)
         if rotation == "kinetic":
+            self.kinetic_geometry_menu.grid(row=11, column=0, columnspan=2, padx=8, pady=4, sticky="ew")
             self.kinetic_source_menu.grid(row=10, column=0, columnspan=2, padx=8, pady=4, sticky="ew")
         else:
             self.kinetic_source_menu.grid_forget()
+            self.kinetic_geometry_menu.grid_forget()
         dim("models.tau_phi_over_tauEi", rotation in ("momentum_balance", "balance_1d_tau"))
         native = rotation in ("native_1d", "native_1d_parra")
         use_er = bool(self.entries["rotation.edge_er_V_m"].get().strip())
         if rotation in BALANCE_MODES:
-            self.transport_section.grid(row=12, column=0, columnspan=2, sticky="ew", pady=4)
+            self.transport_section.grid(row=13, column=0, columnspan=2, sticky="ew", pady=4)
         else:
             self.transport_section.grid_forget()
         active_fields = _active_transport(self.entries, self.particle_convection_var.get())
@@ -1154,10 +1164,10 @@ class HIJassApp(ctk.CTk):
             dim(f"rotation.{field}", active)
         self.rotation_input_note.configure(text=(
             "Enter Eᵣ (negative inward). Enable profile-corrected 0-D. Fixed quantities use their axis values. "
-            "Circular surfaces, constant q₀, no beam torque."
+            "Shaped modes use machine κ and δ. Fixed Ip derives kinetic q₀. No beam torque."
             if rotation == "kinetic" and not analytic else
             "Enter Eᵣ (negative inward). Source share 0 gives uniform density, 1 gives (1 − ρ²)². "
-            "Constant q₀, circular surfaces, no beam torque."
+            "Shaped modes use machine κ and δ. Fixed Ip derives kinetic q₀. No beam torque."
             if rotation == "kinetic" else
             "Infer mean χφ from excess momentum and net NBI torque. Native pinch and Eᵣ are inactive."
             if rotation == "balance_1d_tau" else
@@ -1555,12 +1565,19 @@ class HIJassApp(ctk.CTk):
         diagnostic = f" · Max local response = {local:.3g}" if mode != "analytic" or share else ""
         self.rotation_readout.configure(text=(
             f"Collisionless midplane · Eᵣ(a) = {result.rotation_settings.edge_er_V_m:+.4g} V/m · "
-            f"q = {result.model.plasma.q0:.3g} · {source} · No beam torque\n"
-            f"Reference |Eᵣ|qR₀/(a|B₀|vT₀) = {k['response_parameter']:.3g} · "
-            f"Orbit scale qρL/a = {k['orbit_parameter']:.3g}{diagnostic} · Require ≪ 1.{note}"
+            f"{GEOMETRY_LABELS[k['geometry_mode']]} · κ = {k['elongation']:g}, δ = {k['triangularity']:g} · "
+            f"q₀ = {k['q_axis']:.3g}, kinetic Ip = {k['plasma_current_A']/1e6:.3g} MA · {source}\n"
+            f"Reference |Eᵣ|q₀R₀/(κa|B₀|vT₀) = {k['response_parameter']:.3g} · "
+            f"Orbit scale q₀ρL/(κa) = {k['orbit_parameter']:.3g}{diagnostic} · Require ≪ 1.{note}"
         ))
         view = self.rotation_plot_mode.get()
-        if view == "Source flux":
+        if view == "Magnetic geometry":
+            axes = self.rotation_fig.subplots(1, 2, sharex=True)
+            axes[0].plot(x, k["safety_factor"])
+            axes[0].set_ylabel("Field-line safety factor |q|")
+            axes[1].plot(x, k["poloidal_field_T"])
+            axes[1].set_ylabel("Midplane |Bp| (T)")
+        elif view == "Source flux":
             axes = self.rotation_fig.subplots(1, 2, sharex=True)
             flux = k["flux"]
             axes[0].plot(x, flux["phi_plus"], lw=2, label="Positive ions")
@@ -1621,9 +1638,9 @@ class HIJassApp(ctk.CTk):
             views = ["Radial profiles"]
         kinetic = result is not None and isinstance(result.rotation_settings, KineticRotationSettings)
         if kinetic:
-            views = ["Midplane flows", "Mach number", "Trapped fraction", "Source flux"]
+            views = ["Midplane flows", "Mach number", "Trapped fraction", "Source flux", "Magnetic geometry"]
             if result.rotation_settings.peaked_fraction:
-                views.insert(0, views.pop())
+                views.insert(0, views.pop(views.index("Source flux")))
             if result.rotation_settings.source_mode != "analytic":
                 views.append("Profiles and gradients")
         elif solution is not None:
@@ -2206,6 +2223,7 @@ class HIJassApp(ctk.CTk):
         elif rotation_mode == "kinetic":
             mode = KINETIC_SOURCES[self.kinetic_source_var.get()]
             rotation_settings = KineticRotationSettings(
+                geometry_mode=KINETIC_GEOMETRIES[self.kinetic_geometry_var.get()],
                 edge_er_V_m=float(self.entries["rotation.edge_er_V_m"].get()), source_mode=mode,
                 peaked_fraction=float(self.entries["rotation.peaked_fraction"].get()) if mode == "analytic" else 0.)
         elif rotation_mode in ("native_1d", "native_1d_parra"):
@@ -4111,7 +4129,8 @@ class HIJassApp(ctk.CTk):
         q0_use = ("orbit and current evaluation" if result.equilibrium == DEFAULT_EQUILIBRIUM
                   else "the reduced Pφ loss model and the density scan")
         if isinstance(result.rotation_settings, KineticRotationSettings):
-            q0_use += " and used as constant q for kinetic rotation"
+            if result.rotation_settings.geometry_mode != "fixed_current":
+                q0_use += " and kinetic axis pitch"
         lines.append(f"Assumed q0 = {plasma.q0:.4g} (dimensionless), prescribed for {q0_use}.")
         lines.append(f"  tau_Ee_mode = {plasma.tau_Ee_mode}, tau_Ei_mode = {plasma.tau_Ei_mode}")
         if plasma.tau_Ee_mode == "fixed":
@@ -4202,11 +4221,11 @@ class HIJassApp(ctk.CTk):
                 lines.append(f"  Rotation unavailable: {result.rotation_error}")
         elif isinstance(result.rotation_settings, KineticRotationSettings):
             lines.append("Kinetic rotation · Sorokina & Ilgisonis (2012), linear narrow-orbit approximation.")
-            lines.append(f"  Outward Eᵣ(a) = {result.rotation_settings.edge_er_V_m:+.5g} V/m, Eᵣ ∝ r, q = {plasma.q0:g}.")
+            lines.append(f"  Outward Eᵣ(a) = {result.rotation_settings.edge_er_V_m:+.5g} V/m, Eᵣ ∝ r on the midplane.")
             share = result.rotation_settings.peaked_fraction
             mode = result.rotation_settings.source_mode
             if mode == "analytic":
-                lines.append(f"  Isothermal Maxwellian, circular surfaces, n₀/nA = 1 − s + s(1 − ρ²)², s = {share:g}.")
+                lines.append(f"  Isothermal Maxwellian, n₀/nA = 1 − s + s(1 − ρ²)², s = {share:g}.")
             else:
                 lines.append(f"  HI-FNS Maxwellian extension · {KINETIC_LABELS[mode]}. Map volume radius to r/a.")
                 lines.append("  Fixed quantities use axis values. Pressure drive includes Ti dn/dρ² and n dTi/dρ².")
@@ -4218,8 +4237,11 @@ class HIJassApp(ctk.CTk):
             lines.append("  Local midplane moments only. No beam torque, collisions, wall or reactivity feedback.")
             if result.rotation_profile:
                 k = result.rotation_profile
-                lines.append(f"  |Eᵣ|q₀R₀/(a|B₀|vT) = {k['response_parameter']:.3g}, "
-                             f"q₀ρL/a = {k['orbit_parameter']:.3g}. Both should be small compared with one.")
+                lines.append(f"  {GEOMETRY_LABELS[k['geometry_mode']]} · κ = {k['elongation']:g}, δ = {k['triangularity']:g}, "
+                             f"kinetic q₀ = {k['q_axis']:.5g}, kinetic |Ip| = {k['plasma_current_A']/1e6:.5g} MA.")
+                lines.append("  Kinetic geometry is prescribed independently of thermal equilibrium.")
+                lines.append(f"  |Eᵣ|q₀R₀/(κa|B₀|vT) = {k['response_parameter']:.3g}, "
+                             f"q₀ρL/(κa) = {k['orbit_parameter']:.3g}. Both should be small compared with one.")
             if result.rotation_error:
                 lines.append(f"  Rotation unavailable: {result.rotation_error}")
         elif isinstance(result.rotation_settings, MomentumBalanceSettings):
@@ -4537,6 +4559,7 @@ class HIJassApp(ctk.CTk):
         self.rotation_model_var.set("Off")
         self._set_entry("rotation.peaked_fraction", 0.)
         if "momentum.slip_length_m" in self.entries:
+            self.kinetic_geometry_var.set(GEOMETRY_LABELS["circular"])
             self.kinetic_source_var.set(KINETIC_LABELS["analytic"])
             self.particle_convection_var.set(False)
             for key, value in MOMENTUM_DEFAULTS.items():
@@ -4608,6 +4631,7 @@ class HIJassApp(ctk.CTk):
             "orbit_model": ("orbit_model_var", ORBIT_MODELS),
             "cx_model": ("cx_model_var", CX_MODELS),
             "rotation_model": ("rotation_model_var", ROTATION_MODELS),
+            "kinetic_geometry": ("kinetic_geometry_var", KINETIC_GEOMETRIES),
             "kinetic_source": ("kinetic_source_var", KINETIC_SOURCES),
             "particle_convection": ("particle_convection_var", None),
             "profile_averaging": ("profile_var", None),
@@ -4646,7 +4670,7 @@ class HIJassApp(ctk.CTk):
     def _apply_config_inputs(self, entries, controls, name, preset, fast_ion_settings=FAST_ION_DEFAULTS):
         self._config_revision += 1
         controls = {"equilibrium": DEFAULT_EQUILIBRIUM, "particle_convection": False,
-                    "kinetic_source": KINETIC_LABELS["analytic"], **controls}
+                    "kinetic_geometry": GEOMETRY_LABELS["circular"], "kinetic_source": KINETIC_LABELS["analytic"], **controls}
         for key, value in entries.items():
             self._set_entry(key, value)
         for key, (attr, _) in self._config_controls().items():
@@ -4771,6 +4795,8 @@ class HIJassApp(ctk.CTk):
             "machine_name": self.active_device, "units": self.CONFIG_UNITS,
             "inputs": inputs, "controls": controls, **self._diagnostic_config(self._particle_settings(), self._fast_ion_settings()),
         }
+        if controls["kinetic_geometry"] == "circular":
+            del controls["kinetic_geometry"]
         if controls["kinetic_source"] == "analytic":
             del controls["kinetic_source"]
         if not controls["particle_convection"]:
@@ -4849,7 +4875,8 @@ class HIJassApp(ctk.CTk):
 
         controls = {}
         bindings = self._config_controls()
-        defaults = {"equilibrium": "reduced_0.5D", "particle_convection": False, "kinetic_source": "analytic"}
+        defaults = {"equilibrium": "reduced_0.5D", "particle_convection": False, "kinetic_source": "analytic",
+                    "kinetic_geometry": "circular"}
         self._require_config_keys(document["controls"], bindings.keys() - defaults.keys(), "controls", optional=defaults)
         for key, (_, codes) in bindings.items():
             value = document["controls"].get(key, defaults.get(key))
@@ -5206,6 +5233,7 @@ class HIJassApp(ctk.CTk):
         set_by_label(self.rotation_model_var, ROTATION_MODELS, plasma_dict.get("rotation_model", "off"))
         for field, value in (native_rotation or dataclasses.asdict(ROTATION_DEFAULTS)).items():
             set_entry(f"rotation.{field}", "" if value is None else value)
+        self.kinetic_geometry_var.set(GEOMETRY_LABELS[kinetic.geometry_mode if kinetic else "circular"])
         self.kinetic_source_var.set(KINETIC_LABELS[kinetic.source_mode if kinetic else "analytic"])
         set_entry("rotation.peaked_fraction", kinetic.peaked_fraction if kinetic else 0.)
         extensions = balance.extensions if balance else BalanceExtensions()
@@ -5297,6 +5325,7 @@ class HIJassApp(ctk.CTk):
         data["_profile_averaging"] = bool(self.profile_var.get())
         data["_cx_model"] = self.cx_model_var.get()
         data["_rotation_model"] = self.rotation_model_var.get()
+        data["_kinetic_geometry"] = self.kinetic_geometry_var.get()
         data["_kinetic_source"] = self.kinetic_source_var.get()
         data["_particle_convection"] = self.particle_convection_var.get()
         data["_beam_beam"] = bool(self.beam_beam_var.get())

@@ -326,7 +326,8 @@ def solve_operating_point_rotation(model, point, settings, *, particle_confineme
             major_radius_m=p.major_radius, minor_radius_m=p.minor_radius, field_T=p.toroidal_field,
             bt_sign=p.bt_sign, q=p.q0, edge_er_V_m=settings.edge_er_V_m,
             ti_keV=point.Ti_keV, ion_mass_kg=_main_ion_mass(p), peaked_fraction=settings.peaked_fraction,
-            source_mode=settings.source_mode, profiles=profiles)
+            source_mode=settings.source_mode, profiles=profiles, geometry_mode=settings.geometry_mode,
+            elongation=p.elongation, triangularity=p.triangularity, plasma_current_A=p.plasma_current)
         velocity = np.asarray(solution["vphi_m_s"], dtype=float)
         if profiles is None:
             mach = toroidal_mach(p, point, velocity)

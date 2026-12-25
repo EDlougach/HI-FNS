@@ -1,4 +1,4 @@
-"""Local collisionless relaxation of a radially varying Maxwellian in a circular torus.
+"""Local collisionless relaxation of a radially varying Maxwellian on nested toroidal surfaces.
 
 Linear, narrow-orbit reduction of Sorokina & Ilgisonis (2012), Eqs. (2)–(5).
 See docs/rotation/KINETIC.md for the derivation and full-orbit comparison.
@@ -9,10 +9,11 @@ import math
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.constants import elementary_charge
+from scipy.constants import elementary_charge, mu_0
 from scipy.interpolate import PchipInterpolator
 
 
+GEOMETRY_MODES = ("circular", "fixed_q", "fixed_current")
 PROFILE_MODES = ("uniform", "density", "temperature", "profiles")
 
 
@@ -43,14 +44,17 @@ class KineticProfiles:
 
 @dataclass(frozen=True)
 class KineticRotationSettings:
-    """Prescribed outward radial field at the edge of the circular model."""
+    """Prescribed outward radial field at the outboard midplane edge."""
     edge_er_V_m: float
     peaked_fraction: float = 0.0
     source_mode: str = "analytic"
+    geometry_mode: str = "circular"
 
     def __post_init__(self):
         if type(self.edge_er_V_m) not in (float, int) or not math.isfinite(self.edge_er_V_m):
             raise ValueError("Enter a finite edge Eᵣ in V/m. Use zero for the field-free control.")
+        if self.geometry_mode not in GEOMETRY_MODES:
+            raise ValueError("Unknown kinetic geometry.")
         _check_source(self.source_mode, self.peaked_fraction)
 
 
@@ -83,12 +87,73 @@ def _passing_moment(epsilon, order):
     return 3 * ((u / transit) @ w)
 
 
+def _magnetic_geometry(aspect, a, field, q, mode, k, delta, current, rho):
+    """Normalize the poloidal flux by the field-line integral or edge Ampère loop."""
+    if mode not in GEOMETRY_MODES:
+        raise ValueError("Unknown kinetic geometry.")
+    if mode == "circular":
+        k, delta = 1., 0.
+    if not np.isfinite([k, delta]).all() or k <= 0 or abs(delta) >= 1:
+        raise ValueError("Kinetic geometry needs κ > 0 and |δ| < 1.")
+    # The minimum of R can move away from the midplane for δ > 1/2.
+    if delta > .5 and aspect*(delta + .25/delta) >= 1:
+        raise ValueError("Shaped surfaces must stay at positive major radius.")
+    c = np.cos(np.arange(512)*2*np.pi/512)
+    def correction(r):
+        if delta == 0:
+            return 1.
+        e = aspect*r
+        return np.sqrt(1-e*e)*np.mean(1/(1+e*(c-delta*r*(1-c*c))))
+    metric = (k*c)**2 + (1-c*c)*(1+2*delta*c)**2
+    edge = 1 + aspect*(c-delta*(1-c*c))
+    unit_current = 2*np.pi*field*a*aspect*correction(1.)*np.mean(metric/edge)/mu_0
+    if mode == "fixed_current":
+        if current is None or not np.isfinite(current) or current <= 0:
+            raise ValueError("Fixed-current kinetic geometry needs positive |Ip| in A.")
+        q = unit_current/current
+    factors = np.array([correction(r) for r in rho])
+    return k, delta, q, unit_current/q, factors
+
+
+def _shaped_moment(d, rho, k, delta, h, q, order):
+    """Pitch integral at maximum |B| with transit time weighted by ds ∝ m dθ."""
+    from numpy.polynomial import Polynomial
+    nodes, weights = np.polynomial.legendre.leggauss(order)
+    u, w = (nodes+1)/2, weights/2
+    passing, trapped = np.ones_like(d), np.zeros_like(d)
+    for r in np.unique(rho[rho > 0]):
+        idx = rho == r
+        e, t = abs(d[idx][0]), delta*r
+        p = e*h[idx][0]/q
+        c = Polynomial([0., 1.])
+        radius = 1+e*(c-t*(1-c*c))
+        m2 = 1+p*p*((k*c)**2+(1-c*c)*(1+2*t*c)**2)
+        # Include off-midplane mirrors. Cluster nodes at all stationary points.
+        roots = (m2.deriv()*radius-2*m2*radius.deriv()).roots()
+        extrema = [z.real for z in roots if abs(z.imag) < 1e-10 and -1 < z.real < 1]
+        bounds = np.arccos(np.unique([-1., *extrema, 1.])[::-1])
+        bmax = np.max(np.sqrt(m2(np.cos(bounds)))/radius(np.cos(bounds)))
+        transit = np.zeros_like(u)
+        for lo, hi in zip(bounds[:-1], bounds[1:]):
+            ct = np.cos(lo+(hi-lo)*np.sin(np.pi*u/2)**2)
+            m = np.sqrt(m2(ct))
+            gap = np.maximum(0., 1-m/(radius(ct)*bmax))
+            pitch = np.sqrt(u[:, None]**2+(1-u[:, None]**2)*gap)
+            transit += (m/pitch) @ (w*(hi-lo)*np.sin(np.pi*u)/2)
+        mid = np.hypot(1., k*p)
+        jac = np.minimum(1., mid/((1+d[idx])*bmax))
+        trapped[idx] = np.sqrt(1-jac)
+        passing[idx] = jac/mid * 3*(1-e*t/2)*np.dot(w, u/transit)
+    return passing, trapped
+
+
 def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_er_V_m,
                            ti_keV=None, ion_mass_kg, bt_sign=1, x=None, order=48, peaked_fraction=0.,
-                           source_mode="analytic", profiles=None):
+                           source_mode="analytic", profiles=None, geometry_mode="circular",
+                           elongation=1., triangularity=0., plasma_current_A=None):
     """Compute local moments in SI. Positive vφ is co-current. Positive vz is up.
 
-    q and field_T are magnitudes. The positive species is singly charged.
+    q and field_T are magnitudes. Fixed current replaces q by the derived axis value. The positive species is singly charged.
     The second species is a fictitious, equal-mass negative counterpart.
     The analytic source uses n0/nA = 1-s + s(1-x²)² and bulk Ti. Profile
     controls use the supplied on-axis values for any quantity held fixed.
@@ -116,13 +181,17 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
         d = x * (minor_radius_m / major_radius_m)
         eps = np.abs(d)
         radius = 1 + d
-        # Map the inboard pitch u to local positive parallel pitch ξ.
-        # ξ dξ = (Rmin/R) u du. Trapped particles have zero bounce-mean
-        # parallel momentum but contribute to the local Maxwellian subtraction.
-        jacobian = (1 - eps) / radius
-        trapped = np.sqrt(np.maximum(0., 1 - jacobian))
+        k, delta, q_axis, current, h = _magnetic_geometry(
+            minor_radius_m/major_radius_m, minor_radius_m, field_T, q, geometry_mode,
+            elongation, triangularity, plasma_current_A, np.abs(x))
+        q = q_axis/(k*h)  # inverse flux slope, distinct from the field-line safety factor
         projection = 1 / (1 + (d/q)**2)
-        passing = projection * jacobian * _passing_moment(eps, order)
+        if k == 1 and delta == 0:
+            jacobian = (1 - eps) / radius
+            trapped = np.sqrt(np.maximum(0., 1 - jacobian))
+            passing = projection * jacobian * _passing_moment(eps, order)
+        else:
+            passing, trapped = _shaped_moment(d, abs(x), k, delta, h, q_axis, order)
         passing[d == 0] = 1.  # analytic axis limit
         speed = -edge_er_V_m / field_T * q * (major_radius_m / minor_radius_m)
         kernel_phi = passing - radius
@@ -170,8 +239,9 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
         ion_speed = speed + np.divide(gradient, g, out=np.full_like(g, np.nan), where=supported)
         vphi = ion_speed*kernel_phi
         vz = ion_speed*kernel_z
-        scales = dict(thermal_speed_m_s=vt, response_parameter=abs(speed)/vt,
-                      orbit_parameter=q*larmor/minor_radius_m)
+        scales = dict(thermal_speed_m_s=vt, response_parameter=abs(edge_er_V_m/field_T)*q_axis/k*major_radius_m/minor_radius_m/vt,
+                      orbit_parameter=q_axis/k*larmor/minor_radius_m, q_axis=q_axis,
+                      plasma_current_A=current, elongation=k, triangularity=delta)
         if (not np.isfinite(list(scales.values())).all() or not np.isfinite(list(fluxes.values())).all()
                 or not np.isfinite([vphi[supported], vz[supported]]).all()
                 or not np.isfinite([exb_phi, exb_z]).all()
@@ -185,7 +255,9 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
     def available(array):
         return [float(value) if np.isfinite(value) else None for value in array]
 
-    return dict(x=x.tolist(), vphi_m_s=available(vphi), vz_m_s=available(vz),
+    return dict(geometry_mode=geometry_mode, safety_factor=(q_axis/np.sqrt(1-d*d)).tolist(),
+                poloidal_field_T=(field_T*eps/q/radius).tolist(), flux_factor=h.tolist(),
+                x=x.tolist(), vphi_m_s=available(vphi), vz_m_s=available(vz),
                 source_density=g.tolist(), source_ti_keV=t.tolist(), local_thermal_speed_m_s=local_vt.tolist(),
                 **{key: available(value) for key, value in ratios.items()},
                 velocity_supported=supported.tolist(),
