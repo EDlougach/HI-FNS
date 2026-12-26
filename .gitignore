@@ -36,6 +36,7 @@ docs/rotation/*
 !docs/rotation/KINETIC.md
 !docs/rotation/SHAPING.md
 !docs/rotation/JET_MAPPING.md
+!docs/rotation/JET_SURFACE.md
 !docs/rotation/jet-mapped.png
 !docs/rotation/kinetic-elongation.png
 !docs/rotation/kinetic-triangularity.png
