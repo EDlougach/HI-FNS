@@ -11,6 +11,16 @@
 
 Requests below are prepared text. Release and account submissions require the project contact and the service’s access process.
 
+## JET surface comparison follow-up
+
+The [Stage 5 replay](JET_SURFACE.md#stage-5-closeout) uses JET #94980 and #96713. For an independent test, request the following for both shots over the fitted 10–12 s interval, with the time offset to the 50–52 s TRANSP records documented.
+
+- Pressure-constrained EFIT++ reconstructions with timestamps and versions, magnetic-axis and boundary coordinates, signed field and current, flux surfaces, q and the toroidal-flux to volume-radius mapping. Include the geometry needed to calculate the surface Jacobian and the outboard magnetic field.
+- An independent radial electric field profile with the diagnostic method, radial coordinate, polarity, calibration and uncertainties. Record any rotation inputs used in its reconstruction. A field derived from the same CXRS toroidal rotation cannot provide an independent test of that rotation.
+- Time-aligned CXRS rotation with species, observation geometry, uncertainty and fit masks, plus the density, ion and electron temperatures and signed beam torque on the same interval. Include measured poloidal flow where available to check the zero-vertical-flow assumption.
+
+The [published JET analysis](https://doi.org/10.1088/1361-6587/ac1567) identifies its [data repository](https://git.ccfe.ac.uk/afield). The availability of these specific files remains unverified. Keep the measured rotation out of field construction and transport tuning for the independent comparison.
+
 ## UKAEA request brief
 
 **Subject** · MAST co- and counter-current NBI data for rotation benchmarks

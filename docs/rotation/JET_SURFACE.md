@@ -64,6 +64,18 @@ The second table uses seed 32 at r/a = 0.6, with one change per run. The zero-fi
 | #94980 | 2.44 ± 0.30 | 0.20 ± 0.16 |
 | #96713 | 3.98 ± 0.29 | 0.11 ± 0.10 |
 
+## Stage 5 closeout
+
+**Closed on 27 December 2026 as a model comparison and numerical benchmark.** The two-shot replay, transport scans, surface averages and full-orbit checks are complete. The PONTE comparison is a design prediction with both beams off. The [surface-average view](../USER_GUIDE.md#surface-averaged-rotation-and-parra-comparison) compares it with Parra on the same volume weighting.
+
+The manual curve uses the measured mean and tests the temperature-based shape. The 1D solution tests transport with supplied TRANSP torque and the chosen edge and confinement conditions. The kinetic calculation tests the collisionless response to a prescribed field. The field inferred from measured rotation reuses the target data. The 1D-derived field inherits the transport assumptions. Full orbits check the reduction under matching inputs. Their agreement does not establish experimental accuracy or supply a kinetic torque closure.
+
+The [published analysis](https://doi.org/10.1088/1361-6587/ac1567) and [UKAEA report, Appendix C](https://scientific-publications.ukaea.uk/wp-content/uploads/UKAEA-CCFE-PR2135.PDF#page=53) describe pressure-constrained EFIT++ mapping of CXRS and thermal profiles. The local files and public search did not yield the shot-specific equilibrium grids or independent radial field measurements. The [repository named in the data availability statement](https://git.ccfe.ac.uk/afield) timed out during the check. This leaves access unresolved. The existing comparison uses representative geometry and reconstructed fields.
+
+**Reopen experimental validation** when the [matched inputs](BENCHMARKS.md#jet-surface-comparison-follow-up) become available. Use a common time window and coordinate mapping. Compare a kinetic run using an independent field with held-out rotation, preserving the original benchmark as a control. Report diagnostic, mapping and sampling uncertainties separately.
+
+Stage 6 covers extended particle and neutral transport. Stage 7 covers self-consistent particle, energy and momentum coupling, including any kinetic intrinsic torque closure. This benchmark leaves those extensions for their respective stages.
+
 ## Reproduction
 
 Run the following commands from the project root in the HI-FNS environment. The first reads the archived full-orbit samples and writes the profiles, plots and summaries to output/jet_surface. The second regenerates the checks using a C99 compiler and checkpoints after every ensemble. Use a fresh directory for a new calculation. The last command verifies the mapping, transport controls and archive.
