@@ -838,7 +838,7 @@ def _kinetic_results(data, settings, solution, error):
     else:
         source += ", HI-FNS Maxwellian extension with source mode " + settings.source_mode
     data.add("rotation.edge_electric_field", "V m^-1", settings.edge_er_V_m,
-             "Kinetic input for a linear radial field", reference_frame="positive outward")
+             "Kinetic radial field at the midplane edge", reference_frame="positive outward")
     if solution is None:
         data.derived("rotation.profile.midplane_toroidal_velocity", "m s^-1", None, source,
                      dimensions=("rotation_midplane_x",), reason=error)
@@ -863,6 +863,8 @@ def _kinetic_results(data, settings, solution, error):
     data.derived("rotation.profile.source_density_ratio", "1", solution["source_density"], source,
                  grid_ids=(grid,), normalization="Initial n₀ / nA, not the relaxed density")
     for key, units, meaning in (
+        ("radial_field_V_m", "V m^-1", "Prescribed midplane Eᵣ, positive outward"),
+        ("source_radius", "1", "Source coordinate " + solution["source_coordinate"]),
         ("safety_factor", "1", "Magnitude of field-line safety factor"),
         ("poloidal_field_T", "T", "Midplane poloidal field magnitude"),
         ("flux_factor", "1", "Poloidal flux correction H"),
@@ -892,7 +894,7 @@ def _kinetic_results(data, settings, solution, error):
         ("elongation", "1", "Kinetic elongation"),
         ("triangularity", "1", "Kinetic edge triangularity"),
         ("thermal_speed_m_s", "m s^-1", "On-axis source sqrt(2 Ti / mean fuel mass)"),
-        ("response_parameter", "1", "|Eᵣ(a)| q₀ R₀ / (κ a |B₀| vT)"),
+        ("response_parameter", "1", "Axis limit of |Eᵣ/(r/a)| q₀ R₀ / (κ a |B₀| vT)"),
         ("orbit_parameter", "1", "q₀ ρL / (κ a) at the thermal speed"),
     ):
         data.derived("rotation.kinetic." + key, units, solution[key], source, normalization=meaning)

@@ -2,7 +2,7 @@
 
 Rotation R1 solves steady and transient 1D toroidal angular momentum from an R0 case with prescribed equilibrium metrics, thermal profiles and signed beam torque. The existing profile-case, operating-point and desktop workflows continue to use their current rotation settings.
 
-[Shaping scans at fixed q and fixed current](SHAPING.md) · [Kinetic midplane rotation and orbit check](KINETIC.md) · [Temperature and density gradients in two JET cases](TEMPERATURE_GRADIENT.md) · [Steady momentum balance and JET replay](MOMENTUM_BALANCE.md) · [Illustrated transport guide](HI-FNS_Stage_3_Rotation_Guide_and_JET.pdf) · [JET particle transport study](HI-FNS_Stage_3D_JET_particle_transport.pdf)
+[Mapped JET fields and full orbits](JET_MAPPING.md) · [Shaping scans at fixed q and fixed current](SHAPING.md) · [Kinetic midplane rotation and orbit check](KINETIC.md) · [Temperature and density gradients in two JET cases](TEMPERATURE_GRADIENT.md) · [Steady momentum balance and JET replay](MOMENTUM_BALANCE.md) · [Illustrated transport guide](HI-FNS_Stage_3_Rotation_Guide_and_JET.pdf) · [JET particle transport study](HI-FNS_Stage_3D_JET_particle_transport.pdf)
 
 ## Run or validate a case
 

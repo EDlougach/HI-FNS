@@ -1,0 +1,107 @@
+[
+  {
+    "x": [
+      -0.4,
+      0.4
+    ],
+    "markers_per_point": 512,
+    "seed": 2012,
+    "transits": 6,
+    "duration_s": 0.00014248543085845124,
+    "steps_per_gyro": 16,
+    "every": 7,
+    "intervals": 8192,
+    "field_T": 3.3,
+    "shot": "96713",
+    "moments": {
+      "density_over_nA": [
+        0.8363035792127166,
+        0.8252507395060704
+      ],
+      "phi": [
+        -0.04579629816001145,
+        0.08894215070827223
+      ],
+      "z": [
+        -0.04267486301374032,
+        0.0332919067118962
+      ]
+    },
+    "max_energy_error_over_Tref": 0.00028266049401071136,
+    "max_Pphi_error_over_mR0vref": 0.00020846749495930075,
+    "outside_sample_fraction": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "x": [
+      -0.4,
+      0.4
+    ],
+    "markers_per_point": 512,
+    "seed": 2012,
+    "transits": 6,
+    "duration_s": 0.00014248543085845124,
+    "steps_per_gyro": 32,
+    "every": 7,
+    "intervals": 8192,
+    "field_T": 3.3,
+    "shot": "96713",
+    "moments": {
+      "density_over_nA": [
+        0.8363028682219116,
+        0.8252551581774448
+      ],
+      "phi": [
+        -0.04579494200839476,
+        0.08893991364543252
+      ],
+      "z": [
+        -0.04267205765636303,
+        0.03329183136107243
+      ]
+    },
+    "max_energy_error_over_Tref": 6.871377398787182e-05,
+    "max_Pphi_error_over_mR0vref": 5.1946692901859926e-05,
+    "outside_sample_fraction": [
+      0.0,
+      0.0
+    ]
+  },
+  {
+    "x": [
+      -0.4,
+      0.4
+    ],
+    "markers_per_point": 512,
+    "seed": 2012,
+    "transits": 12,
+    "duration_s": 0.0002849708617169025,
+    "steps_per_gyro": 16,
+    "every": 7,
+    "intervals": 8192,
+    "field_T": 3.3,
+    "shot": "96713",
+    "moments": {
+      "density_over_nA": [
+        0.8362410496104599,
+        0.8248735400910095
+      ],
+      "phi": [
+        -0.04575338011761375,
+        0.08819985160689976
+      ],
+      "z": [
+        -0.04300522362371279,
+        0.03283187226546934
+      ]
+    },
+    "max_energy_error_over_Tref": 0.00028266049401071136,
+    "max_Pphi_error_over_mR0vref": 0.00020846749495930075,
+    "outside_sample_fraction": [
+      0.0,
+      0.0
+    ]
+  }
+]

@@ -53,7 +53,7 @@ def maxwellian(speed2, t):
 
 
 def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=6,
-             every=7, intervals=8192, field_T=B0, fields=FIELDS, q_axis=Q):
+             every=7, intervals=8192, field_T=B0, fields=FIELDS, q_axis=Q, source=source_values):
     x = np.asarray(x, float)
     if (x.ndim != 1 or not len(x) or not np.all(abs(x) <= 1) or power < 1 or steps_per_gyro < 4
             or not 1 <= intervals <= 10**6 or every < 1 or transits <= 0 or field_T <= 0):
@@ -65,11 +65,11 @@ def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=6,
         raise ValueError("Invalid orbit integration window.")
     u = qmc.Sobol(4, scramble=True, seed=seed).random_base2(power-1)
     normals = ndtri(u[:, :3]) / np.sqrt(2.)
-    table = np.ascontiguousarray(source_values(np.linspace(0., 1., intervals+1)))
+    table = np.ascontiguousarray(source(np.linspace(0., 1., intervals+1)))
     if table.shape != (intervals+1, 4) or not np.all(np.isfinite(table) & (table > 0)):
         raise ValueError("The orbit table requires two positive density and temperature pairs.")
     axis_t = table[0, 1::2]
-    local = source_values(x*x)
+    local = source(x*x)
     count = 2**power
 
     def run(field):

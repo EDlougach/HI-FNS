@@ -43,8 +43,14 @@ static void integrate(size_t count, const double *velocity, double *output,
                 const double U = (r-R0) + TRI*l*l/a;
                 const double W = l*(1.+2*TRI*U/a)/KAPPA;
                 const double F = KAPPA*correction((U*U+l*l)/(a*a))/q;
+#ifdef PROFILE_ER
+                const double kick = half*field*electric((U*U+l*l)/(a*a));
+                const double e = kick*U/r;
+                const double ex = x[i]*e, ey = y[i]*e, ez = kick*W;
+#else
                 const double e = half*field*U/r;
                 const double ex = x[i]*e, ey = y[i]*e, ez = half*field*W;
+#endif
                 const double tx = half*(F*W*x[i]-R0*y[i])/r2;
                 const double ty = half*(F*W*y[i]+R0*x[i])/r2;
                 const double tz = -half*F*U/r;
@@ -109,8 +115,14 @@ static void integrate(size_t count, const double *velocity, double *output,
                     const double xc = x[i]-h*u[i], yc = y[i]-h*v[i], zc = z[i]-h*w[i];
                     const double dr = sqrt(xc*xc + yc*yc) - R0;
                     const double delta = radius2(dr,zc,a) - (R-R0)*(R-R0);
+#ifdef PROFILE_ER
+                    const double work = a*a*(potential(radius2(dr,zc,a)/(a*a))
+                                              -potential((R-R0)*(R-R0)/(a*a)));
+#else
+                    const double work = delta;
+#endif
                     const double energy = u[i]*u[i]+v[i]*v[i]+w[i]*w[i] - speed2[i]
-                                        - omega_over_vt*field*delta;
+                                        - omega_over_vt*field*work;
 #ifdef SHAPED_ORBITS
                     const double dpsi = KAPPA*a*a*(flux(radius2(dr,zc,a)/(a*a))
                                                    -flux((R-R0)*(R-R0)/(a*a)));

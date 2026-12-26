@@ -327,12 +327,14 @@ def solve_operating_point_rotation(model, point, settings, *, particle_confineme
             bt_sign=p.bt_sign, q=p.q0, edge_er_V_m=settings.edge_er_V_m,
             ti_keV=point.Ti_keV, ion_mass_kg=_main_ion_mass(p), peaked_fraction=settings.peaked_fraction,
             source_mode=settings.source_mode, profiles=profiles, geometry_mode=settings.geometry_mode,
-            elongation=p.elongation, triangularity=p.triangularity, plasma_current_A=p.plasma_current)
+            elongation=p.elongation, triangularity=p.triangularity, plasma_current_A=p.plasma_current,
+            er_interior_V_m=settings.er_interior_V_m,
+            source_coordinate="volume" if profiles is not None and settings.geometry_mode == "mapped_current" else "minor")
         velocity = np.asarray(solution["vphi_m_s"], dtype=float)
         if profiles is None:
             mach = toroidal_mach(p, point, velocity)
         else:
-            te = np.interp(np.abs(solution["x"]), point.rho_profile, point.Te_profile_keV)
+            te = np.interp(solution["source_radius"], point.rho_profile, point.Te_profile_keV)
             cs2 = (te + solution["source_ti_keV"])*1e3*elementary_charge/_main_ion_mass(p)
             mach = velocity / np.sqrt(np.where(cs2 > 0, cs2, np.nan))
         solution["mach"] = [float(v) if np.isfinite(v) else None for v in mach]
