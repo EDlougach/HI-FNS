@@ -199,6 +199,29 @@ Choose **Rotation → Kinetic (Sorokina)** to study how an initially isotropic t
 4. Open **Rotation → Midplane flows**. Compare the solid kinetic curves with the dashed local electric drift. At x = −0.8 the model gives **+2.61 km/s** toroidally. At x = +0.8 it gives **−5.64 km/s**. These are design-preset calculations. The archived profiles for discharges #94980 and #96713 supply no independent Eᵣ to test these values.
 5. Change the field to **+10000** V/m. For the uniform source both components reverse in the linear approximation.
 
+#### Distribution at a midplane point
+
+Choose **Rotation → Distribution** and select **Inboard −0.8**, **Axis 0** or **Outboard +0.8**. The solid curve uses the prescribed field profile. The dashed curve switches off the entire field with the same source and geometry. For Fig. 7 use **Peaked source share = 1**, **Circular reference**, **q₀ = 1**, a blank interior field and **Edge Eᵣ = −17987.55 V/m**. The paper uses protons at 3.36 keV, R₀ = 1.5 m, a = 0.3 m and B₀ = 2 T. HI-FNS uses the current operating point and fuel mixture.
+
+This slice fixes the speed at the on-axis thermal speed and sets vR = 0 with the negative vertical branch for positive toroidal field. The horizontal axis is vφ/v. Each value averages the initial Maxwellian along a backward orbit over eight nominal transits. The result depends on the averaging window near the trapped–passing boundary. The first selection takes a few seconds and requires a C99 compiler available as `cc`. The plot reuses completed curves for the current run.
+
+#### Radial force balance
+
+Open **Rotation → Force balance** after a kinetic run. This view plots Eq. (7) of [Sorokina and Ilgisonis (2012), Fig. 3](https://doi.org/10.1134/S1063780X12040071) in kV/m. The four terms are $E_R$, $V_\phi B_Z$, $-V_Z B_\phi$ and $-(\nabla\cdot P)_R/(en)$. The dashed curve is their sum. The positive radial direction is increasing major radius, so the electric term changes sign between the two sides. For the paper's example use the uniform analytic source, circular geometry, q₀ = 1, no interior field samples and an edge field of −17987.55 V/m.
+
+The plot uses full orbits for all moments. The momentum flux $P_{ij}=m\int v_i v_j \bar f\,d^3v$ includes bulk motion. The calculation evaluates $\partial_R P_{RR}+\partial_Z P_{RZ}+(P_{RR}-P_{\phi\phi})/R$ using centered differences on both sides of the observation point. The pressure term is independent of the other three terms. The first calculation runs in the background and may take a minute or more. It requires `cc` and caches the result for the current run.
+
+For the paper's proton case at 3.36 keV, R₀ = 1.5 m, a = 0.3 m and B₀ = 2 T, the RMS sum across 11 positions was 3.87% of the edge field. The desktop uses 512 paired Sobol velocities, four nominal transits, 16 steps per gyroperiod and a difference half-spacing of 0.03a. The following checks change one setting at a time. The remaining variation is mainly sensitive to velocity sampling and the finite averaging window.
+
+| Change | RMS sum / edge field |
+|---|---:|
+| 32 steps per gyroperiod | 3.87% |
+| Half-spacing 0.015a | 4.17% |
+| 1,024 velocities | 2.37% |
+| Eight transits | 3.27% |
+| Different Sobol scramble (seed 646 instead of 2012) | 2.02% |
+| 1,024 velocities and eight transits | 2.08% |
+
 #### Try the Section 5 density gradient
 
 Set **Peaked source share** to **1** and **Edge Eᵣ** to **0**. Press **Run** and choose **Rotation → Source flux**. The left panel shows the toroidal number fluxes of positive ions and their hypothetical equal-mass negative partners. The right panel separates the two contributions to positive-ion flux. The solid half-sum is the common flow. The dashed half-difference measures the density-gradient contribution. Fluxes are normalized to the on-axis initial density times the thermal speed.

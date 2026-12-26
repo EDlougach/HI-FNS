@@ -13,7 +13,7 @@ static inline double radius2(double dr, double z, double a) {
 enum { BLOCK = 64 };
 
 static void integrate(size_t count, const double *velocity, double *output,
-                   double R0, double a, double q, double R, double distance,
+                   double R0, double a, double q, double R, double Z, double distance,
                    double omega_over_vt, double field, int steps, int stride,
                    const double *profiles, double *moments, int intervals, int every)
 {
@@ -30,7 +30,7 @@ static void integrate(size_t count, const double *velocity, double *output,
             w[i] = initial[2];
             x[i] = R + h*u[i];
             y[i] = h*v[i];
-            z[i] = h*w[i];
+            z[i] = Z + h*w[i];
             speed2[i] = u[i]*u[i] + v[i]*v[i] + w[i]*w[i];
             uniform[i] = peaked[i] = 0.;
         }
@@ -114,10 +114,11 @@ static void integrate(size_t count, const double *velocity, double *output,
                 for (size_t i = 0; i < n; ++i) {
                     const double xc = x[i]-h*u[i], yc = y[i]-h*v[i], zc = z[i]-h*w[i];
                     const double dr = sqrt(xc*xc + yc*yc) - R0;
-                    const double delta = radius2(dr,zc,a) - (R-R0)*(R-R0);
+                    const double initial_radius2 = radius2(R-R0,Z,a);
+                    const double delta = radius2(dr,zc,a) - initial_radius2;
 #ifdef PROFILE_ER
                     const double work = a*a*(potential(radius2(dr,zc,a)/(a*a))
-                                              -potential((R-R0)*(R-R0)/(a*a)));
+                                              -potential(initial_radius2/(a*a)));
 #else
                     const double work = delta;
 #endif
@@ -125,7 +126,7 @@ static void integrate(size_t count, const double *velocity, double *output,
                                         - omega_over_vt*field*work;
 #ifdef SHAPED_ORBITS
                     const double dpsi = KAPPA*a*a*(flux(radius2(dr,zc,a)/(a*a))
-                                                   -flux((R-R0)*(R-R0)/(a*a)));
+                                                   -flux(initial_radius2/(a*a)));
 #else
                     const double dpsi = delta;
 #endif
@@ -145,18 +146,18 @@ static void integrate(size_t count, const double *velocity, double *output,
 }
 
 void orbit_weights(size_t count, const double *velocity, double *output,
-                   double R0, double a, double q, double R, double distance,
+                   double R0, double a, double q, double R, double Z, double distance,
                    double omega_over_vt, double field, int steps, int stride)
 {
-    integrate(count, velocity, output, R0, a, q, R, distance, omega_over_vt,
+    integrate(count, velocity, output, R0, a, q, R, Z, distance, omega_over_vt,
               field, steps, stride, NULL, NULL, 0, 1);
 }
 
 void profile_weights(size_t count, const double *velocity, double *output,
-                     double R0, double a, double q, double R, double distance,
+                     double R0, double a, double q, double R, double Z, double distance,
                      double omega_over_vt, double field, int steps, int stride,
                      const double *profiles, double *moments, int intervals, int every)
 {
-    integrate(count, velocity, output, R0, a, q, R, distance, omega_over_vt,
+    integrate(count, velocity, output, R0, a, q, R, Z, distance, omega_over_vt,
               field, steps, stride, profiles, moments, intervals, every);
 }

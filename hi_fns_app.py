@@ -9,6 +9,7 @@ fast-ion f(E), assumptions/validity) alongside the legacy density scans.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import json
 import math
@@ -39,6 +40,8 @@ from beamplasma import MillerBoundary, MillerEquilibrium
 from operating_point_model import operating_point_model
 from rotation_extensions import BalanceExtensions
 from rotation_kinetic import KineticRotationSettings
+from kinetic_distribution import distribution_slice
+from kinetic_balance import radial_force_balance
 from operating_point_rotation import (MomentumBalanceSettings, rotation_radius, rotation_velocity,
                                       NativeRotationSettings, cumulative_torque, manual_rotation_profile, project_velocity,
                                       solve_combined_rotation,
@@ -1501,6 +1504,15 @@ class HIJassApp(ctk.CTk):
             controls, values=["Radial profiles", "R–Z map"], variable=self.rotation_plot_mode, state="disabled",
             command=lambda _: self._render_rotation(self.last_result))
         self.rotation_plot_selector.pack(side="left")
+        self.distribution_points = {"Inboard −0.8": -.8, "Axis 0": 0., "Outboard +0.8": .8}
+        self.distribution_selector = ctk.CTkSegmentedButton(
+            tab, values=list(self.distribution_points),
+            command=lambda _: self._render_rotation(self.last_result))
+        self.distribution_selector.set("Outboard +0.8")
+        self.orbit_worker = ThreadPoolExecutor(max_workers=1)
+        self.orbit_result = None
+        self.orbit_tasks = {}
+        self.orbit_poll = None
         self.rotation_readout = ctk.CTkLabel(tab, text="Run the operating point to evaluate rotation.",
                                              anchor="w", justify="left", wraplength=790)
         self.rotation_readout.pack(fill="x", padx=8, pady=(4, 6))
@@ -1571,6 +1583,72 @@ class HIJassApp(ctk.CTk):
         for ax in (particles, residual):
             ax.set_xlabel("Volume fraction ρ²" if reduced else "Normalized poloidal flux ψₙ")
 
+    def _render_orbit_plot(self, result, *, balance):
+        x = self.distribution_points[self.distribution_selector.get()]
+        key = "balance" if balance else x
+        if result is not self.orbit_result:
+            for task in self.orbit_tasks.values():
+                task.cancel()
+            self.orbit_tasks.clear()
+            self.orbit_result = result
+        if key not in self.orbit_tasks:
+            args = (result.model.plasma, result.op, result.rotation_settings, result.rotation_profile)
+            if balance:
+                task = self.orbit_worker.submit(radial_force_balance, *args)
+            else:
+                task = self.orbit_worker.submit(distribution_slice, *args, x)
+            self.orbit_tasks[key] = task
+        task = self.orbit_tasks[key]
+        if balance:
+            title = "Radial force balance · Fig. 3 · 512 velocities per point · Four nominal transits"
+        else:
+            figure = 1 if result.rotation_settings.source_mode == "analytic" and not result.rotation_settings.peaked_fraction else 7
+            title = f"Fig. {figure} · x = {x:+g} · v = vT₀ · vR = 0 · Eight nominal transits"
+        self.rotation_readout.configure(text=(
+            f"{title} · Prescribed Eᵣ(a) = {result.rotation_settings.edge_er_V_m:+.4g} V/m"))
+        ax = self.rotation_fig.add_subplot(111)
+        if not task.done():
+            ax.set_axis_off()
+            ax.text(.5, .5, "Calculating full orbits…", ha="center", va="center")
+
+            def poll():
+                if task.done():
+                    self._render_rotation(result)
+                else:
+                    self.orbit_poll = self.after(120, poll)
+
+            self.orbit_poll = self.after(120, poll)
+        else:
+            try:
+                data = task.result()
+            except (OSError, subprocess.SubprocessError, ValueError, ArithmeticError) as exc:
+                ax.set_axis_off()
+                self.rotation_readout.configure(text=f"Orbit calculation unavailable · {exc}")
+                del self.orbit_tasks[key]
+            else:
+                if balance:
+                    self._plot_force_balance(ax, *data)
+                else:
+                    pitch, zero, prescribed = data
+                    ax.plot(pitch, prescribed, lw=2, label="Prescribed Eᵣ")
+                    ax.plot(pitch, zero, "--", lw=2, label="Zero Eᵣ")
+                    ax.set(xlim=(-1, 1), xlabel="Toroidal velocity fraction vφ / v  (+ co-current)",
+                           ylabel=r"$\bar f(\pi v_{T0}^2)^{3/2}/n_A$")
+                    ax.legend()
+                ax.grid(alpha=.22)
+        self.rotation_canvas.draw_idle()
+
+    @staticmethod
+    def _plot_force_balance(ax, x, terms):
+        labels = (r"$E_R$", r"$V_\phi B_Z$", r"$-V_Z B_\phi$",
+                  r"$-(\nabla\cdot P)_R/(en)$")
+        for values, label, marker in zip(terms, labels, ("s", "o", "^", "D")):
+            ax.plot(x, values/1000, marker=marker, ms=4, label=label)
+        ax.plot(x, terms.sum(axis=0)/1000, "k--", lw=2, label="Sum")
+        ax.set(xlim=(-1, 1), xlabel="Inboard  ←  (R − R₀)/a  →  Outboard",
+               ylabel="Radial force per charge [kV/m]")
+        ax.legend(ncol=2, fontsize="small")
+
     def _render_kinetic_rotation(self, result):
         k = result.rotation_profile
         x = k["x"]
@@ -1590,6 +1668,9 @@ class HIJassApp(ctk.CTk):
             f"Orbit scale q₀ρL/(κa) = {k['orbit_parameter']:.3g}{diagnostic} · Require ≪ 1.{note}"
         ))
         view = self.rotation_plot_mode.get()
+        if view in ("Distribution", "Force balance"):
+            self._render_orbit_plot(result, balance=view == "Force balance")
+            return
         if view == "Eᵣ and mapping":
             axes = self.rotation_fig.subplots(1, 2, sharex=True)
             axes[0].plot(x, np.asarray(k["radial_field_V_m"])/1000)
@@ -1654,6 +1735,10 @@ class HIJassApp(ctk.CTk):
         self.rotation_canvas.draw_idle()
 
     def _render_rotation(self, result):
+        if self.orbit_poll is not None:
+            self.after_cancel(self.orbit_poll)
+            self.orbit_poll = None
+        self.distribution_selector.pack_forget()
         self.rotation_fig.clear()
         solution = result.rotation_profile if result is not None else None
         manual = (result is not None and result.op.feasible and result.model.plasma.rotation_model == "manual"
@@ -1665,7 +1750,8 @@ class HIJassApp(ctk.CTk):
             views = ["Radial profiles"]
         kinetic = result is not None and isinstance(result.rotation_settings, KineticRotationSettings)
         if kinetic:
-            views = ["Midplane flows", "Mach number", "Trapped fraction", "Source flux", "Magnetic geometry", "Eᵣ and mapping"]
+            views = ["Midplane flows", "Mach number", "Trapped fraction", "Source flux",
+                     "Distribution", "Force balance", "Magnetic geometry", "Eᵣ and mapping"]
             if result.rotation_settings.peaked_fraction:
                 views.insert(0, views.pop(views.index("Source flux")))
             if result.rotation_settings.source_mode != "analytic":
@@ -1682,6 +1768,8 @@ class HIJassApp(ctk.CTk):
                 self.rotation_plot_selector.set(views[0])
         self.rotation_plot_selector.configure(state="normal" if manual or solution is not None else "disabled")
         if kinetic and solution is not None:
+            if self.rotation_plot_mode.get() == "Distribution":
+                self.distribution_selector.pack(before=self.rotation_readout, anchor="w", padx=4, pady=3)
             self._render_kinetic_rotation(result)
             return
         if manual:
@@ -5402,6 +5490,8 @@ class HIJassApp(ctk.CTk):
         # (daemon) solver thread right away.
         if "Track" in self._built_tabs:
             self.ion_track_view.shutdown()
+        if "Rotation" in self._built_tabs:
+            self.orbit_worker.shutdown(wait=False, cancel_futures=True)
         self._save_settings()
         self.withdraw()
         os._exit(0)

@@ -2,17 +2,14 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-import ctypes
 import json
 from pathlib import Path
-import subprocess
-import tempfile
 
 import numpy as np
 from scipy.special import ndtri
 from scipy.stats import qmc
 
+from kinetic_orbits import integrator
 from benchmarks.sorokina_rotation import A, B0, ER, GYRO, Q, R0, TI, VT, reduced
 
 X = np.linspace(-1, 1, 11)
@@ -23,29 +20,6 @@ REFERENCE = dict(doi="10.1134/S1063780X12040071", figure=8, major_radius_m=R0, m
                  field_T=B0, q=Q, ti_keV=TI, thermal_speed_m_s=VT, edge_er_V_m=ER,
                  masses="proton", charges_e=[1, -1], flux_unit="nA vT", source="max(0,1-r²/a²)²",
                  boundary="extended analytic fields, no absorbing wall")
-
-
-@contextmanager
-def integrator(*, profiles=False, shape_header=None):
-    """Build the optional Cartesian verification code in a private directory."""
-    with tempfile.TemporaryDirectory() as folder:
-        so = Path(folder) / "orbit.so"
-        include = []
-        if shape_header is not None:
-            header = Path(folder) / "shape.h"
-            header.write_text(shape_header)
-            include = ["-include", str(header)]
-        subprocess.run(["cc", *include, "-std=c99", "-O3", "-march=native", "-fno-math-errno", "-ffp-contract=off",
-                        "-shared", "-fPIC", str(Path(__file__).with_name("sorokina_orbit.c")), "-lm", "-o", str(so)],
-                       check=True)
-        lib = ctypes.CDLL(str(so))
-        solve = lib.profile_weights if profiles else lib.orbit_weights
-        array = np.ctypeslib.ndpointer(np.float64, ndim=2, flags="C_CONTIGUOUS")
-        solve.argtypes = [ctypes.c_size_t, array, array] + [ctypes.c_double]*7 + [ctypes.c_int]*2
-        if profiles:
-            solve.argtypes += [array, array, ctypes.c_int, ctypes.c_int]
-        solve.restype = None
-        yield solve
 
 
 def ensemble(solve, *, x=X, power=10, seed=2012, steps_per_gyro=16, transits=4):

@@ -463,8 +463,36 @@ class KineticRotationAcceptance(unittest.TestCase):
                 flux = app.last_result.rotation_profile["flux"]
                 np.testing.assert_allclose(first.lines[0].get_ydata(), flux["phi_plus"])
                 np.testing.assert_allclose(second.lines[1].get_ydata(), flux["phi_gradient"])
+                app.rotation_plot_selector.set("Distribution")
+                app._render_rotation(app.last_result)
+                self.assertTrue(app.distribution_selector.winfo_manager())
+                for name, position in app.distribution_points.items():
+                    app.distribution_selector.set(name)
+                    app._render_rotation(app.last_result)
+                    task = app.orbit_tasks[position]
+                    pitch, zero, prescribed = task.result(timeout=60)
+                    app._render_rotation(app.last_result)
+                    self.assertIs(task, app.orbit_tasks[position])
+                    axes, = app.rotation_fig.axes
+                    self.assertEqual(len(axes.lines), 2)
+                    np.testing.assert_array_equal(axes.lines[0].get_xdata(), pitch)
+                    np.testing.assert_array_equal(axes.lines[0].get_ydata(), prescribed)
+                    np.testing.assert_array_equal(axes.lines[1].get_ydata(), zero)
+                    self.assertGreater(np.max(abs(zero-prescribed)), 0.)
+                app.rotation_plot_selector.set("Force balance")
+                app._render_rotation(app.last_result)
+                self.assertFalse(app.distribution_selector.winfo_manager())
+                x, terms = app.orbit_tasks["balance"].result(timeout=180)
+                app._render_rotation(app.last_result)
+                axes, = app.rotation_fig.axes
+                self.assertEqual(len(axes.lines), 5)
+                for line, values in zip(axes.lines, [*terms, terms.sum(axis=0)]):
+                    np.testing.assert_array_equal(line.get_xdata(), x)
+                    np.testing.assert_allclose(line.get_ydata(), values/1000)
                 app.rotation_plot_selector.set("Midplane flows")
                 app._render_rotation(app.last_result)
+                self.assertFalse(app.distribution_selector.winfo_manager())
+                self.assertIsNone(app.orbit_poll)
                 self.assertTrue(np.isnan(app.rotation_fig.axes[0].lines[0].get_ydata()[0]))
                 record = str(Path(folder) / "record.json")
                 with patch.object(hi_fns_app.filedialog, "asksaveasfilename", return_value=record):

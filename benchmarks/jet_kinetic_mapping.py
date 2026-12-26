@@ -10,7 +10,7 @@ from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import PchipInterpolator
 
 from benchmarks import sorokina_temperature as b
-from benchmarks.sorokina_density import integrator
+from kinetic_orbits import integrator, field_header
 from rotation_kinetic import KineticProfiles, collisionless_midplane, electric_coefficient
 
 K, D, B, IP, Q = 1.6, .25, 3.3, 3.5e6, 1.
@@ -55,37 +55,8 @@ def field(shot):
     return pressure+flow
 
 
-def table(name, primitive, values):
-    """C linear interpolation plus its exact primitive. Hold coefficients outside the LCFS."""
-    n = len(values)-1
-    def array(v):
-        return ",".join(format(a, ".17g") for a in v)
-    return f"""
-static const double {name}_v[] = {{{array(values)}}};
-static const double {name}_p[] = {{{array(cumulative_trapezoid(values, Y, initial=0.))}}};
-static inline double {name}(double y) {{
-    if (y >= 1.) return {name}_v[{n}];
-    double s = y*{n};
-    int i = (int)s;
-    return {name}_v[i]+(s-i)*({name}_v[i+1]-{name}_v[i]);
-}}
-static inline double {primitive}(double y) {{
-    int i = y >= 1. ? {n} : (int)(y*{n});
-    return {name}_p[i]+.5*(y-(double)i/{n})*({name}_v[i]+{name}(y));
-}}
-"""
-
-
 def header(er):
-    return f"""#define SHAPED_ORBITS
-#define PROFILE_ER
-#define KAPPA {K}
-#define TRI {D}
-static inline double radius2(double dr,double z,double a) {{
-    double l=z/KAPPA, u=dr+TRI*l*l/a;
-    return u*u+l*l;
-}}
-""" + table("correction", "flux", F) + table("electric", "potential", er)
+    return field_header(K, D, Y, F, er)
 
 
 def inputs(shot):
