@@ -183,16 +183,67 @@ def _shaped_moment(d, rho, k, delta, h, q, order):
     return passing, trapped
 
 
+def _surface_average(x, aspect, k, delta, passing, field_scale, er, gradient, g, local_vt,
+                     valid, supported, gradient_ok, parra_profile):
+    """Average the toroidal kernel over the full surface with the volume Jacobian.
+
+    D = R/R0 and the passing term is C/D, since the local mirror factor
+    contains |B| ∝ m/D and the toroidal projection contributes 1/m.
+    The surface Jacobian is proportional to D, including for shaped surfaces.
+    """
+    # Opposite points on a linspace can differ by roundoff in |x|.
+    _, idx = np.unique(np.round(np.abs(x), 14), return_index=True)
+    r = np.abs(x[idx])
+    eps, tri = aspect*r, delta*r
+    mean_d = 1 - eps*tri/2
+    mean_d2 = 1 - eps*tri + eps**2*(.5 + 3*tri**2/8)
+    passing_numerator = passing[idx]*(1 + aspect*x[idx])
+    kernel = (passing_numerator - mean_d2)/mean_d
+    rho = np.sqrt(surface_map(r*r, aspect, delta, "volume")[0])
+    scale = field_scale[idx]
+    drive = np.divide(gradient[idx], g[idx], out=np.full_like(r, np.nan), where=valid[idx])
+    pressure = drive/scale
+
+    def values(array):
+        return [float(v) if np.isfinite(v) else None for v in array]
+
+    def velocity(field):
+        # Apply the same independent gradient and electric response checks as on the midplane.
+        ok = gradient_ok[idx] & (np.abs(field*scale) < local_vt[idx])
+        return values(np.where(ok, kernel*(drive - field*scale), np.nan))
+
+    result = dict(r_over_a=r.tolist(), rho_volume=rho.tolist(),
+                  prescribed_m_s=values(np.where(supported[idx], kernel*(drive-er[idx]*scale), np.nan)),
+                  zero_field_m_s=velocity(0.), pressure_field_m_s=velocity(pressure),
+                  pressure_V_m=values(r*pressure), prescribed_V_m=values(r*er[idx]))
+    if parra_profile is not None:
+        # Parra specifies a uniform geometric-angle mean. Convert to rigid Ω
+        # on each kinetic surface before applying the same volume weighting.
+        theta = np.arange(512)*2*np.pi/512
+        c, s = np.cos(theta), np.sin(theta)
+        radial = c - tri[:, None]*s*s
+        polar_weight = k*(1 + tri[:, None]*c*s*s)/(radial**2 + (k*s)**2)
+        geometric_d = 1 + eps*np.average(radial, axis=1, weights=polar_weight)
+        rigid_speed = np.interp(rho, *parra_profile)/geometric_d
+        # The toroidal contribution to outboard Er is -Vphi Bz with Vz = 0.
+        field = pressure + rigid_speed/scale
+        result.update(parra_m_s=values(rigid_speed*mean_d2/mean_d),
+                      parra_field_m_s=velocity(field), parra_V_m=values(r*field))
+    return result
+
+
 def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_er_V_m,
                            ti_keV=None, ion_mass_kg, bt_sign=1, x=None, order=48, peaked_fraction=0.,
                            source_mode="analytic", profiles=None, geometry_mode="circular",
                            elongation=1., triangularity=0., plasma_current_A=None,
-                           er_interior_V_m=(), source_coordinate="minor"):
+                           er_interior_V_m=(), source_coordinate="minor", parra_profile=None):
     """Compute local moments in SI. Positive vφ is co-current. Positive vz is up.
 
     q and field_T are magnitudes. Fixed current replaces q by the derived axis value.
     Mapped current sets the edge pitch from Ip and keeps q on axis. The positive species is singly charged.
     The second species is a fictitious, equal-mass negative counterpart.
+    Optional parra_profile is (volume radius, geometric-angle mean in m/s).
+    Surface averages use the kinetic geometry and the same positive-ion source.
     The analytic source uses n0/nA = 1-s + s(1-x²)² and bulk Ti. Profile
     controls use the supplied on-axis values for any quantity held fixed.
     Fluxes are normalized by nA vT(axis). Reversing Ip reverses geometric toroidal flow,
@@ -229,7 +280,7 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
             pitch = q+(q_axis-q)*y
             q_axis = q
         mapped, slope = surface_map(y, minor_radius_m/major_radius_m, delta, source_coordinate)
-        er = electric_coefficient(edge_er_V_m, er_interior_V_m, y)
+        er = np.broadcast_to(electric_coefficient(edge_er_V_m, er_interior_V_m, y), x.shape)
         q = pitch/(k*h)  # inverse flux slope, distinct from the field-line safety factor
         projection = 1 / (1 + (d/q)**2)
         if k == 1 and delta == 0:
@@ -239,7 +290,8 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
         else:
             passing, trapped = _shaped_moment(d, abs(x), k, delta, h*q_axis/pitch, q_axis, order)
         passing[d == 0] = 1.  # analytic axis limit
-        speed = -er / field_T * q * (major_radius_m / minor_radius_m)
+        field_scale = q * major_radius_m / (field_T * minor_radius_m)
+        speed = -er * field_scale
         kernel_phi = passing - radius
         kernel_z = -bt_sign * d/q * passing
         # Local E × B / B², in the same frames as the velocity moments.
@@ -283,7 +335,11 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
         for name, drive in (("density_parameter", density_drive), ("temperature_parameter", temperature_drive),
                             ("gradient_parameter", gradient), ("field_parameter", common)):
             ratios[name] = np.divide(abs(drive), g*local_vt, out=np.full_like(g, np.nan), where=valid)
-        supported = valid & (np.maximum.reduce(list(ratios.values())) < 1)
+        gradient_ok = valid & (np.maximum.reduce([ratios["density_parameter"], ratios["temperature_parameter"],
+                                                  ratios["gradient_parameter"]]) < 1)
+        supported = gradient_ok & (ratios["field_parameter"] < 1)
+        surface = _surface_average(x, minor_radius_m/major_radius_m, k, delta, passing, field_scale, er,
+                                   gradient, g, local_vt, valid, supported, gradient_ok, parra_profile)
         ion_speed = speed + np.divide(gradient, g, out=np.full_like(g, np.nan), where=supported)
         vphi = ion_speed*kernel_phi
         vz = ion_speed*kernel_z
@@ -305,7 +361,7 @@ def collisionless_midplane(*, major_radius_m, minor_radius_m, field_T, q, edge_e
     def available(array):
         return [float(value) if np.isfinite(value) else None for value in array]
 
-    return dict(geometry_mode=geometry_mode, safety_factor=(pitch/np.sqrt(1-d*d)).tolist(),
+    return dict(surface_average=surface, geometry_mode=geometry_mode, safety_factor=(pitch/np.sqrt(1-d*d)).tolist(),
                 source_radius=np.sqrt(mapped).tolist(), radial_field_V_m=(er*abs(x)).tolist(),
                 source_coordinate=source_coordinate,
                 poloidal_field_T=(field_T*eps/q/radius).tolist(), flux_factor=h.tolist(),

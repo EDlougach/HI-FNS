@@ -888,6 +888,28 @@ def _kinetic_results(data, settings, solution, error):
                      reference_frame=IP_FRAME if component == "phi" else "positive upward",
                      normalization=meaning + ", normalized by nA vT(axis)",
                      sample_status=np.where(np.isfinite(np.asarray(values, float)), "available", "not_applicable"))
+    surface = solution.get("surface_average")
+    if surface is not None:
+        grid = "rotation_kinetic_volume_radius"
+        data.grids[grid] = _axis(grid, surface["rho_volume"], "1", "√(V / Vedge)", source=source)
+        for key, name, units, frame in (
+            ("prescribed_m_s", "surface_toroidal_velocity", "m s^-1", IP_FRAME),
+            ("zero_field_m_s", "surface_velocity_zero_field", "m s^-1", IP_FRAME),
+            ("pressure_field_m_s", "surface_velocity_pressure_balance", "m s^-1", IP_FRAME),
+            ("parra_m_s", "surface_velocity_parra", "m s^-1", IP_FRAME),
+            ("parra_field_m_s", "surface_velocity_parra_field", "m s^-1", IP_FRAME),
+            ("prescribed_V_m", "surface_prescribed_field", "V m^-1", "positive outward"),
+            ("pressure_V_m", "pressure_balance_field", "V m^-1", "positive outward"),
+            ("parra_V_m", "parra_balance_field", "V m^-1", "positive outward"),
+        ):
+            if key in surface:
+                values = surface[key]
+                basis = source
+                if key.startswith("parra"):
+                    basis += ", Parra hollow branch on the solved Ti profile"
+                data.derived("rotation.profile." + name, units, values, basis, grid_ids=(grid,),
+                             reference_frame=frame,
+                             sample_status=np.where(np.isfinite(np.asarray(values, float)), "available", "not_applicable"))
     for key, units, meaning in (
         ("q_axis", "1", "Kinetic axis safety factor"),
         ("plasma_current_A", "A", "Kinetic Ampère-loop current magnitude"),

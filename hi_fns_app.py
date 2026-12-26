@@ -1500,10 +1500,14 @@ class HIJassApp(ctk.CTk):
         controls = ctk.CTkFrame(tab, fg_color="transparent")
         controls.pack(fill="x", padx=4, pady=3)
         self.rotation_plot_mode = ctk.StringVar(value="Radial profiles")
-        self.rotation_plot_selector = ctk.CTkSegmentedButton(
+        self.rotation_plot_buttons = ctk.CTkSegmentedButton(
             controls, values=["Radial profiles", "R–Z map"], variable=self.rotation_plot_mode, state="disabled",
             command=lambda _: self._render_rotation(self.last_result))
+        self.rotation_plot_selector = self.rotation_plot_buttons
         self.rotation_plot_selector.pack(side="left")
+        self.kinetic_plot_menu = ctk.CTkOptionMenu(
+            controls, variable=self.rotation_plot_mode, width=225,
+            command=lambda _: self._render_rotation(self.last_result))
         self.distribution_points = {"Inboard −0.8": -.8, "Axis 0": 0., "Outboard +0.8": .8}
         self.distribution_selector = ctk.CTkSegmentedButton(
             tab, values=list(self.distribution_points),
@@ -1649,6 +1653,48 @@ class HIJassApp(ctk.CTk):
                ylabel="Radial force per charge [kV/m]")
         ax.legend(ncol=2, fontsize="small")
 
+    def _render_surface_average(self, result):
+        surface = result.rotation_profile["surface_average"]
+        rho = surface["rho_volume"]
+        velocity, field = self.rotation_fig.subplots(1, 2, sharex=True)
+        curves = [
+            ("zero_field_m_s", "Kinetic · zero field", "#006782", "-"),
+            ("pressure_field_m_s", "Kinetic · pressure balance", "#464646", "--"),
+            ("parra_m_s", "Parra intrinsic", "#b54233", "-"),
+            ("parra_field_m_s", "Kinetic · Parra field", "#9c6c08", ":"),
+        ]
+        prescribed = np.any(surface["prescribed_V_m"])
+        if prescribed:
+            curves.append(("prescribed_m_s", "Prescribed field", "#6c52a0", "-."))
+        for key, label, color, style in curves:
+            if key in surface:
+                velocity.plot(rho, np.asarray(surface[key], float)/1000, style,
+                              color=color, lw=2, label=label)
+        field.axhline(0, color="#006782", lw=1.5, label="Zero field")
+        field.plot(rho, np.asarray(surface["pressure_V_m"], float)/1000, "--",
+                   color="#464646", label="Pressure balance")
+        if "parra_V_m" in surface:
+            field.plot(rho, np.asarray(surface["parra_V_m"], float)/1000, ":",
+                       color="#9c6c08", lw=2, label="Parra field")
+        if prescribed:
+            field.plot(rho, np.asarray(surface["prescribed_V_m"])/1000,
+                       "-.", color="#6c52a0", label="Prescribed field")
+        velocity.set_ylabel("Surface-averaged Vφ [km/s] · + co-current")
+        field.set_ylabel("Outboard Eᵣ [kV/m] · + outward")
+        for ax in (velocity, field):
+            ax.set(xlim=(0, 1), xlabel="Volume radius √(V / Vedge)")
+            ax.legend(fontsize="small")
+            ax.grid(alpha=.22)
+        note = "Parra uses the solved Ti profile and plasma current."
+        if "parra_m_s" not in surface:
+            note = "Parra requires a nonzero plasma current and a solved Ti profile."
+        elif any(beam.power_MW > 0 for beam in result.model.beams):
+            note = "Intrinsic reference on the heated background · Beam torque excluded."
+        self.rotation_readout.configure(text=(
+            "Stage 5 · Flux-surface averages · Pressure balance assumes zero vertical flow.\n"
+            f"{note} Gaps indicate zero n or Ti, or a response ≥ 1."))
+        self.rotation_canvas.draw_idle()
+
     def _render_kinetic_rotation(self, result):
         k = result.rotation_profile
         x = k["x"]
@@ -1668,6 +1714,9 @@ class HIJassApp(ctk.CTk):
             f"Orbit scale q₀ρL/(κa) = {k['orbit_parameter']:.3g}{diagnostic} · Require ≪ 1.{note}"
         ))
         view = self.rotation_plot_mode.get()
+        if view == "Surface average":
+            self._render_surface_average(result)
+            return
         if view in ("Distribution", "Force balance"):
             self._render_orbit_plot(result, balance=view == "Force balance")
             return
@@ -1750,7 +1799,7 @@ class HIJassApp(ctk.CTk):
             views = ["Radial profiles"]
         kinetic = result is not None and isinstance(result.rotation_settings, KineticRotationSettings)
         if kinetic:
-            views = ["Midplane flows", "Mach number", "Trapped fraction", "Source flux",
+            views = ["Midplane flows", "Surface average", "Mach number", "Trapped fraction", "Source flux",
                      "Distribution", "Force balance", "Magnetic geometry", "Eᵣ and mapping"]
             if result.rotation_settings.peaked_fraction:
                 views.insert(0, views.pop(views.index("Source flux")))
@@ -1762,6 +1811,12 @@ class HIJassApp(ctk.CTk):
             views.append("Mach number")
             if balance and result.rotation_settings.extensions.active:
                 views.append("Transport")
+        # The kinetic list exceeds the width of the tab on smaller displays.
+        selector = self.kinetic_plot_menu if kinetic else self.rotation_plot_buttons
+        if self.rotation_plot_selector is not selector:
+            self.rotation_plot_selector.pack_forget()
+            self.rotation_plot_selector = selector
+            selector.pack(side="left")
         if list(self.rotation_plot_selector.cget("values")) != views:
             self.rotation_plot_selector.configure(values=views)
             if self.rotation_plot_mode.get() not in views:
@@ -4355,7 +4410,7 @@ class HIJassApp(ctk.CTk):
                 lines.append("  Velocities refer to positive ions. Paired fluxes use fictitious equal-mass ±e species.")
                 lines.append("  The flux difference represents a normalized current. The half-sum isolates common flow.")
                 lines.append("  Velocity gaps indicate zero n or Ti, or a local response parameter ≥ 1.")
-            lines.append("  Local midplane moments only. No beam torque, collisions, wall or reactivity feedback.")
+            lines.append("  Midplane moments and flux-surface averages. No beam torque, collisions, wall or reactivity feedback.")
             if result.rotation_profile:
                 k = result.rotation_profile
                 lines.append(f"  {GEOMETRY_LABELS[k['geometry_mode']]} · κ = {k['elongation']:g}, δ = {k['triangularity']:g}, "

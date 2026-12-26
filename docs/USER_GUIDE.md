@@ -199,6 +199,14 @@ Choose **Rotation → Kinetic (Sorokina)** to study how an initially isotropic t
 4. Open **Rotation → Midplane flows**. Compare the solid kinetic curves with the dashed local electric drift. At x = −0.8 the model gives **+2.61 km/s** toroidally. At x = +0.8 it gives **−5.64 km/s**. These are design-preset calculations. The archived profiles for discharges #94980 and #96713 supply no independent Eᵣ to test these values.
 5. Change the field to **+10000** V/m. For the uniform source both components reverse in the linear approximation.
 
+#### Surface-averaged rotation and Parra comparison
+
+Choose **Rotation → Surface average** in **Kinetic (Sorokina)**. The left panel compares the flux-surface mean toroidal speed with the Parra intrinsic prediction. The right panel shows the corresponding outboard radial electric fields. Both use volume radius √(V/Vedge). A nonzero prescribed field adds a separate curve. The comparison uses the current background as a Stage 5 diagnostic and excludes beam torque.
+
+For the PONTE check, select **Analytical Miller**, set both beam powers to zero, keep profile averaging on and choose **Fuel density + Ti** and **Mapped · q₀ + Ip**. Use q₀ = 1, leave the interior field blank and set **Edge Eᵣ** to zero. Run the operating point. At r/a = 0.4, volume radius ≈ 0.391, the zero-field kinetic mean is +46.4 km/s and Parra gives −149.9 km/s. The pressure-only field is −105.5 kV/m and cancels the first-order kinetic drive. Adding Parra flow gives −181.4 kV/m and a kinetic mean of −33.4 km/s.
+
+The pressure-only reconstruction uses the selected source and zero flow. The Parra field adds −Vφ BZ at the outboard crossing with zero vertical flow. Parra uses the solved thermal Ti profile and plasma current, even when the kinetic source is analytic. The comparison requires a solved Ti profile and nonzero current for the Parra curves. The pressure and Parra fields are diagnostic inputs for this view. The prescribed field still controls the local kinetic solution. The [surface calculation](rotation/SHAPING.md#flux-surface-average) explains the weighting and limits.
+
 #### Distribution at a midplane point
 
 Choose **Rotation → Distribution** and select **Inboard −0.8**, **Axis 0** or **Outboard +0.8**. The solid curve uses the prescribed field profile. The dashed curve switches off the entire field with the same source and geometry. For Fig. 7 use **Peaked source share = 1**, **Circular reference**, **q₀ = 1**, a blank interior field and **Edge Eᵣ = −17987.55 V/m**. The paper uses protons at 3.36 keV, R₀ = 1.5 m, a = 0.3 m and B₀ = 2 T. HI-FNS uses the current operating point and fuel mixture.

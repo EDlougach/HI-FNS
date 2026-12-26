@@ -322,7 +322,13 @@ def solve_operating_point_rotation(model, point, settings, *, particle_confineme
             if not p.profile_averaging:
                 raise ValueError("Enable profile averaging for the kinetic profile controls.")
             profiles = KineticProfiles(point.rho_profile, point.n_fuel_profile_m3, point.Ti_profile_keV)
+        # Stage 5 diagnostic only. Evaluate the Parra scaling on the same thermal
+        # background, independent of the selected kinetic source control.
+        parra = None
+        if p.plasma_current and len(point.rho_profile):
+            parra = (point.rho_profile, _parra_velocity(p, np.asarray(point.Ti_profile_keV)))
         solution = collisionless_midplane(
+            parra_profile=parra,
             major_radius_m=p.major_radius, minor_radius_m=p.minor_radius, field_T=p.toroidal_field,
             bt_sign=p.bt_sign, q=p.q0, edge_er_V_m=settings.edge_er_V_m,
             ti_keV=point.Ti_keV, ion_mass_kg=_main_ion_mass(p), peaked_fraction=settings.peaked_fraction,
@@ -478,17 +484,21 @@ def solve_parra_rotation(model, point):
     }
 
 
-def _parra_profile(model, point, psi):
-    current_ma = abs(model.plasma.plasma_current) / 1e6
+def _parra_velocity(plasma, ti):
+    current_ma = abs(plasma.plasma_current) / 1e6
     if not np.isfinite(current_ma) or current_ma <= 0:
         raise ValueError("Parra intrinsic rotation requires a nonzero plasma current.")
+    # Hollow branch in the positive co-current convention.
+    return -PARRA_COEFFICIENT * (ti - ti[-1]) / current_ma
+
+
+def _parra_profile(model, point, psi):
     rho = model.volume_radius(np.sqrt(psi))
     if len(point.Ti_profile_keV):
         ti = np.interp(rho, point.rho_profile, point.Ti_profile_keV)
     else:
         ti = np.full_like(psi, point.Ti_keV)
-    # Hollow branch in the positive co-current convention.
-    velocity = -PARRA_COEFFICIENT * (ti - ti[-1]) / current_ma
+    velocity = _parra_velocity(model.plasma, ti)
     mean_radius = theta_averaged_velocity(model.equilibrium, psi, np.ones_like(psi))
     return velocity / mean_radius, ti
 

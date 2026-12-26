@@ -87,6 +87,23 @@ $$
 
 Reversing the toroidal field reverses the vertical velocity. The toroidal component remains co-current positive. The model sets both velocities to zero on axis by symmetry of the local limit. A finite particle orbit can sample gradients across the axis. The [source validity checks](../USER_GUIDE.md#reading-the-midplane-diagnostics) apply to every geometry.
 
+## Flux-surface average
+
+For the shaped surfaces above the volume Jacobian is proportional to $D=R/R_0$. The local passing term is $C/D$, where $C$ is the outboard passing term multiplied by $1+\epsilon$. This follows because the mirror factor contains $m/D$ and the toroidal projection contributes $1/m$. The full-surface mean of the toroidal kernel is
+
+$$
+\langle K_\phi\rangle_V =
+\frac{C-\langle D^2\rangle_\theta}{\langle D\rangle_\theta},
+\quad \langle D\rangle_\theta=1-\epsilon t/2,\quad
+\langle D^2\rangle_\theta=1-\epsilon t+\epsilon^2(1/2+3t^2/8).
+$$
+
+The brackets on the right are uniform in the surface parameter θ. The volume weighting gives the outboard side more weight than the inboard side. The two midplane velocities alone cannot determine this average by arithmetic averaging.
+
+The Parra branch prescribes a geometric-angle mean $V_P=-18000(T_i-T_{i,\mathrm{edge}})/|I_p[\mathrm{MA}]|$ in m/s with Ti in keV. Its equivalent angular speed is $V_P/\langle R\rangle_{\mathrm{geom}}$. On the same kinetic surfaces the plotted mean is this angular speed times $R_0\langle D^2\rangle_\theta/\langle D\rangle_\theta$.
+
+For zero flow, the outboard pressure field is $E_p=2000\rho(T_i\,d\ln g/dy+dT_i/dy)/a$. With Parra flow the field becomes $E_p+\Omega_P B_0 r/Q$. Both assume zero vertical flow. The pressure part cancels the explicit gradient drive by construction at first order. This cancellation does not prove that finite-width orbits have zero flow. The comparison is diagnostic, with no intrinsic torque feedback. Each kinetic curve applies the same response limits independently. The exported grid is `rotation_kinetic_volume_radius`.
+
 ## Agreement and uncertainty
 
 Each RMS difference below weights all nine distinct shapes and all nine midplane positions equally (81 points per cell). The velocities use both gradients. The final column is the largest absolute toroidal discrepancy among those points. All values are km/s.

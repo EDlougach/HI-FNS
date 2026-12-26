@@ -354,6 +354,48 @@ class KineticRotationAcceptance(unittest.TestCase):
         self.assertAlmostEqual(hot["response_parameter"]*2, cold["response_parameter"])
         self.assertAlmostEqual(hot["orbit_parameter"], 2*cold["orbit_parameter"])
 
+    def test_surface_average_and_pressure_balance(self):
+        x = np.array([-.8, -.4, 0., .4, .8])
+        base = reduced(x, peaked_fraction=1., edge_er_V_m=0.)
+        surface = base["surface_average"]
+        np.testing.assert_allclose(surface["r_over_a"], [0., .4, .8])
+        np.testing.assert_allclose(surface["pressure_field_m_s"], 0., atol=1e-8)
+        # In circular geometry D times the passing term is constant on the
+        # surface. Integrate the reconstructed local flow independently.
+        d = .4*A/R0
+        dtheta = 1 + d*np.cos(np.arange(1024)*2*np.pi/1024)
+        v_in, v_out = base["vphi_m_s"][1], base["vphi_m_s"][3]
+        drive = ((1-d)*v_in - (1+d)*v_out)/(4*d)
+        numerator = (1+d)*v_out + drive*(1+d)**2
+        expected = np.average(numerator/dtheta - drive*dtheta, weights=dtheta)
+        self.assertAlmostEqual(surface["zero_field_m_s"][1], expected)
+        # A prescribed field outside the linear range must not hide the zero-field control.
+        strong = reduced(x, edge_er_V_m=1e7)["surface_average"]
+        self.assertIsNone(strong["prescribed_m_s"][1])
+        self.assertEqual(strong["zero_field_m_s"][1], 0.)
+
+    def test_ponte_surface_comparison(self):
+        model = desktop.desktop_model(ROOT / "hi_fns_app.py", "PONTE")
+        for beam in model.beams:
+            beam.power_MW = 0.
+        model = operating_point_model(model, "analytical_miller")
+        point = model.operating_point()
+        settings = KineticRotationSettings(0., source_mode="profiles", geometry_mode="mapped_current")
+        solution = solve_operating_point_rotation(model, point, settings)
+        surface = solution["surface_average"]
+        self.assertEqual(len(surface["rho_volume"]), 61)
+        self.assertAlmostEqual(surface["r_over_a"][24], .4)
+        for key, expected in (("zero_field_m_s", 46.36), ("pressure_field_m_s", 0.),
+                              ("parra_m_s", -149.83), ("parra_field_m_s", -33.36),
+                              ("pressure_V_m", -105.48), ("parra_V_m", -181.38)):
+            self.assertAlmostEqual(surface[key][24]/1000, expected, delta=.05)
+        self.assertIsNone(surface["pressure_field_m_s"][-1])
+        exported = from_hotjass(model, point, rotation_settings=settings, rotation_profile=solution)
+        profile = exported.quantities["rotation.profile.surface_velocity_parra_field"]
+        self.assertEqual(profile.grid_ids, ("rotation_kinetic_volume_radius",))
+        np.testing.assert_allclose(np.asarray(profile.values, float), np.asarray(surface["parra_field_m_s"], float))
+        json.dumps(scientific_document(exported), allow_nan=False)
+
     def test_operating_points_and_exports(self):
         for provider in ("reduced_0.5D", "analytical_miller", "calculated_2d"):
             with self.subTest(provider=provider):
@@ -531,6 +573,16 @@ class KineticRotationAcceptance(unittest.TestCase):
                 app._render_rotation(app.last_result)
                 np.testing.assert_allclose(app.rotation_fig.axes[0].lines[0].get_ydata(),
                                            app.last_result.rotation_profile["safety_factor"])
+                app.rotation_plot_selector.set("Surface average")
+                app._render_rotation(app.last_result)
+                surface = app.last_result.rotation_profile["surface_average"]
+                velocity, field = app.rotation_fig.axes
+                for line, key in zip(velocity.lines, ("zero_field_m_s", "pressure_field_m_s",
+                                                     "parra_m_s", "parra_field_m_s", "prescribed_m_s")):
+                    np.testing.assert_allclose(line.get_xdata(), surface["rho_volume"])
+                    np.testing.assert_allclose(line.get_ydata(), np.asarray(surface[key], float)/1000)
+                np.testing.assert_allclose(field.lines[2].get_ydata(), np.asarray(surface["parra_V_m"], float)/1000)
+                self.assertEqual(app.kinetic_plot_menu.get(), "Surface average")
                 app.rotation_plot_selector.set("Profiles and gradients")
                 app._render_rotation(app.last_result)
                 first, second = app.rotation_fig.axes
